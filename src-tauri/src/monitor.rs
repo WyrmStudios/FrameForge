@@ -272,11 +272,15 @@ pub(crate) fn apply_blob_to_state(
         state.known.insert(entry.item_type.clone(), entry.item_count);
     }
 
-    // Unique items — full replacement
-    state.unique_stable.clear();
-    state.confirmed_unique.clear();
-    state.current_socketed_shards.clear();
-    state.current_forma_counts.clear();
+    // Unique items — merge with a miss buffer, not a full replacement. The
+    // unique_items array is large and the blob is stitched across memory
+    // regions (see memory_scanner::capture_all_blobs), so a single accepted
+    // blob can transiently omit an item that's genuinely still owned. An item
+    // must be missing from MISS_THRESHOLD consecutive accepted blobs before
+    // we treat it as actually gone — otherwise ownership-derived UI (e.g. the
+    // Relic tab's "Uncompleted" filter) flickers every ~10s scan cycle.
+    const MISS_THRESHOLD: u8 = 2;
+    let mut seen_this_blob: std::collections::HashSet<String> = std::collections::HashSet::new();
     for entry in &blob.unique_items {
         // Modular weapons are keyed by their component path (prism/tip/barrel),
         // exactly like `build_inventory_from_blob` keys the inventory cache the
@@ -291,7 +295,8 @@ pub(crate) fn apply_blob_to_state(
             *state.known.entry(canonical).or_insert(0) += 1;
             continue;
         }
-        state.unique_stable.insert(canonical.clone(), 4);
+        seen_this_blob.insert(canonical.clone());
+        state.unique_stable.insert(canonical.clone(), MISS_THRESHOLD);
         state.confirmed_unique.insert(canonical.clone());
         if !entry.archon_shards.is_empty() {
             state.current_socketed_shards.insert(canonical.clone(), entry.archon_shards.clone());
@@ -299,6 +304,23 @@ pub(crate) fn apply_blob_to_state(
         if entry.polarized > 0 {
             state.current_forma_counts.insert(canonical, entry.polarized);
         }
+    }
+    // Anything previously confirmed but absent from this blob loses one life;
+    // only evicted once it's missed MISS_THRESHOLD blobs in a row.
+    let mut expired = Vec::new();
+    for (path, life) in state.unique_stable.iter_mut() {
+        if seen_this_blob.contains(path) { continue; }
+        if *life == 0 {
+            expired.push(path.clone());
+        } else {
+            *life -= 1;
+        }
+    }
+    for path in &expired {
+        state.unique_stable.remove(path);
+        state.confirmed_unique.remove(path);
+        state.current_socketed_shards.remove(path);
+        state.current_forma_counts.remove(path);
     }
 
     // Mods — full replacement
