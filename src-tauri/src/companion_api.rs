@@ -129,7 +129,8 @@ pub(crate) fn save_mastery_data(
     data: HashMap<String, u32>,
 ) -> Result<(), String> {
     if data.is_empty() { return Ok(()); }
-    let changed = state.mastery_progress.lock().unwrap_or_else(|e| e.into_inner()).apply_api_ranks(&data);
+    let now = chrono::Utc::now().timestamp();
+    let changed = state.mastery_progress.lock().unwrap_or_else(|e| e.into_inner()).apply_api_ranks(&data, now);
     if changed {
         let _ = app.emit(crate::events::MASTERY_UPDATE, ());
     }

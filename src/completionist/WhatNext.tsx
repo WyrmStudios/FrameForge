@@ -9,15 +9,15 @@ import { wfmSlugLookup } from "../utils";
 import { dayAndClock } from "../lib/formatters";
 import type { ClockFormat } from "../types/settings";
 import {
-  actionText, activeFilters, chanceText, costText, quoteText, remainingText, shownControls, visibleOpportunities, visiblePurchases,
-  ACCESS_LABELS, COMPARISON_OPTIONS, RELIC_GROUP_LABELS, RELIC_GROUP_ORDER, RESULT_OPTIONS, STAGE_LABELS, STAGE_ORDER,
+  actionText, activeFilters, chanceText, costText, quoteText, remainingText, shownControls, statusPill, visibleOpportunities, visiblePurchases,
+  COMPARISON_OPTIONS, RELIC_GROUP_LABELS, RELIC_GROUP_ORDER, RESULT_OPTIONS, STAGE_LABELS, STAGE_ORDER,
   type Comparison, type MasteryControls, type Priced,
 } from "./suggestions";
 import { OpportunityModal } from "./OpportunityModal";
 import type { Listing, MasteryOverview, Opportunity } from "../types/mastery";
 import type { WfmItem } from "../types/market";
 import type { WfmSession } from "../types/tauri";
-import { MST_TABS, MST_BODY, MST_EMPTY, MST_GROUP, MST_GROUP_HEADER, MST_COUNT, MST_MR, MST_OPP_NAME, mstTabClass, pillClass, MST_PILL_KIND, rankClass, oppClass, MST_OPP_LIST, MST_OPP_MAIN, MST_OPP_TITLE, MST_OPP_BLOCKERS, MST_OPP_ACTION, MST_OPP_LISTINGS, quoteClass } from "./masteryStyles";
+import { MST_TABS, MST_BODY, MST_EMPTY, MST_GROUP, MST_GROUP_HEADER, MST_COUNT, MST_MR, MST_OPP_NAME, mstTabClass, pillClass, MST_PILL_KIND, oppClass, MST_OPP_LIST, MST_OPP_MAIN, MST_OPP_TITLE, MST_OPP_BLOCKERS, MST_OPP_ACTION, MST_OPP_LISTINGS, quoteClass } from "./masteryStyles";
 
 /** A click on a button inside the row belongs to the button. Enter opens only from the row itself, because a focused button's Enter bubbles up too. */
 const rowOpeners = (open: () => void) => ({
@@ -38,9 +38,14 @@ function Title({ opportunity: { category, mastery_req, name, action, needed_for 
   );
 }
 
-function Remaining({ opportunity: { remaining_mastery, state, spend, forma } }: { opportunity: Opportunity }) {
+function Status({ opportunity }: { opportunity: Opportunity }) {
+  const { label, tone } = statusPill(opportunity);
+  return <span className={pillClass(tone)}>{label}</span>;
+}
+
+function Remaining({ opportunity: { remaining_mastery, spend, forma } }: { opportunity: Opportunity }) {
   return (
-    <span className={rankClass(state)} title={remaining_mastery == null ? "Remaining mastery unknown: no scan yet" : "Remaining mastery"}>
+    <span className={MST_MR} title={remaining_mastery == null ? "Remaining mastery unknown: no scan yet" : "Remaining mastery"}>
       {remainingText(spend?.mastery ?? remaining_mastery, forma)}
     </span>
   );
@@ -71,7 +76,7 @@ export function OpportunityRow({ opportunity, clockFormat, notes = [], levelFirs
           <span className={MST_PILL_KIND}>Relics</span> {chanceText(relic.coverage)}
         </span>
       )}
-      <span className={pillClass(access)}>{ACCESS_LABELS[access]}</span>
+      <Status opportunity={opportunity} />
       <Remaining opportunity={opportunity} />
       {children}
     </div>
@@ -111,7 +116,7 @@ function PurchaseRow({ opportunity, comparison, now, onQuote, onOpen }: Purchase
         </div>
       </div>
       <span className={MST_OPP_ACTION}>{costText(opportunity, comparison)}</span>
-      <span className={pillClass(access)}>{ACCESS_LABELS[access]}</span>
+      <Status opportunity={opportunity} />
       <Remaining opportunity={opportunity} />
     </div>
   );

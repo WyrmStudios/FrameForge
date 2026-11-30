@@ -143,14 +143,28 @@ pub struct PriceQuote {
     pub fetched_at: Option<i64>,
 }
 
+/// Who populated a price_cache entry.
+///
+/// `Bulk` entries come from the FrameForgePricing/relics.run single-day snapshot
+/// (one untrimmed "closed" median, no 48h/90d smoothing). `Live` entries come from
+/// a genuine per-item `price_with_fallback`/`price_for_slug` call. A `Bulk` write
+/// must never clobber a fresh `Live` entry, and `Live`-only gating lets the
+/// per-item queue keep refining a slug the bulk mirror already touched instead of
+/// treating any cache hit as "done forever".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PriceSource {
+    Live,
+    Bulk,
+}
+
 pub struct Wfm {
     session: Mutex<Option<WfmSession>>,
     /// General limit: ≤3 requests/second across every WFM endpoint.
     limiter: Mutex<RateLimiter>,
     /// Contract limit: ≤10 requests/minute for /v1/auctions/... (rivens, liches, sisters).
     auction_limiter: Mutex<RateLimiter>,
-    /// slug → (price, fetched_at). None price = unlisted. Shared with the prefetch thread.
-    price_cache: Mutex<std::collections::HashMap<String, (Option<u32>, Instant)>>,
+    /// slug → (price, fetched_at, source). None price = unlisted. Shared with the prefetch thread.
+    price_cache: Mutex<std::collections::HashMap<String, (Option<u32>, Instant, PriceSource)>>,
     /// Top-items-by-volume result, cached in memory for the session.
     top_cache: Mutex<Option<(Instant, Vec<WfmTopItem>)>>,
     /// Prime-set (name, slug) pairs, fetched once per session.
@@ -1176,19 +1190,43 @@ impl Wfm {
 
     /// The cached price for a slug when the entry is still live: `Some(price_opt)`
     /// when the slug was fetched recently, `None` when never fetched or TTL expired.
+    /// Returns a value regardless of source (Live or Bulk) — for display purposes
+    /// any cached value is better than nothing.
     pub fn cached_price(&self, slug: &str) -> Option<Option<u32>> {
         let guard = self.price_cache.lock().unwrap_or_else(|e| e.into_inner());
-        guard.get(slug).and_then(|&(price, ts)| {
+        guard.get(slug).and_then(|&(price, ts, _)| {
             if Self::price_entry_live(price, ts) { Some(price) } else { None }
         })
     }
 
-    pub fn is_price_cached(&self, slug: &str) -> bool {
-        self.cached_price(slug).is_some()
+    /// True only when a *live*, per-item fetch for this slug is still fresh.
+    /// A Bulk-sourced entry (the FrameForgePricing/relics.run mirror) never counts
+    /// here, so the per-item queue always gets a chance to fetch/refine a slug the
+    /// bulk mirror has merely seeded.
+    pub fn is_live_price_cached(&self, slug: &str) -> bool {
+        let guard = self.price_cache.lock().unwrap_or_else(|e| e.into_inner());
+        guard.get(slug).is_some_and(|&(price, ts, src)| {
+            src == PriceSource::Live && Self::price_entry_live(price, ts)
+        })
     }
 
+    /// Cache a price from a genuine per-item fetch (`price_with_fallback` / `price_for_slug`).
     pub fn cache_price(&self, slug: String, price: Option<u32>) {
-        self.price_cache.lock().unwrap_or_else(|e| e.into_inner()).insert(slug, (price, Instant::now()));
+        self.price_cache.lock().unwrap_or_else(|e| e.into_inner())
+            .insert(slug, (price, Instant::now(), PriceSource::Live));
+    }
+
+    /// Cache a price from the bulk FrameForgePricing/relics.run mirror. Never
+    /// overwrites a still-fresh `Live` entry — the mirror only fills gaps / refreshes
+    /// its own prior values, it does not get to clobber a more accurate live quote.
+    pub fn cache_price_bulk(&self, slug: String, price: Option<u32>) {
+        let mut guard = self.price_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(&(p, ts, src)) = guard.get(&slug) {
+            if src == PriceSource::Live && Self::price_entry_live(p, ts) {
+                return;
+            }
+        }
+        guard.insert(slug, (price, Instant::now(), PriceSource::Bulk));
     }
 
     pub fn uncache_price(&self, slug: &str) {
@@ -1201,7 +1239,7 @@ impl Wfm {
         let now = chrono::Utc::now().timestamp();
         self.price_cache.lock().unwrap_or_else(|e| e.into_inner())
             .iter()
-            .map(|(slug, &(price, ts))| (slug.clone(), PriceQuote { price, fetched_at: Some(now - ts.elapsed().as_secs() as i64) }))
+            .map(|(slug, &(price, ts, _))| (slug.clone(), PriceQuote { price, fetched_at: Some(now - ts.elapsed().as_secs() as i64) }))
             .collect()
     }
 
@@ -1209,7 +1247,7 @@ impl Wfm {
     pub fn cached_prices(&self) -> std::collections::HashMap<String, Option<u32>> {
         self.price_cache.lock().unwrap_or_else(|e| e.into_inner())
             .iter()
-            .filter_map(|(slug, &(price, ts))| {
+            .filter_map(|(slug, &(price, ts, _))| {
                 if Self::price_entry_live(price, ts) { Some((slug.clone(), price)) } else { None }
             })
             .collect()
@@ -1246,7 +1284,11 @@ impl Wfm {
 /// Convert a display name to a warframe.market URL slug.
 /// E.g. "Ash Prime Neuroptics Blueprint" → "ash_prime_neuroptics_blueprint"
 pub fn to_wfm_slug(name: &str) -> String {
-    name.to_lowercase()
+    // warframe.market spells out "&" as "and" in its own slugs (e.g. "Silva & Aegis
+    // Prime" -> "silva_and_aegis_prime"); without this, "&" is simply dropped,
+    // leaving a double underscore that never matches a real listing.
+    name.replace('&', "and")
+        .to_lowercase()
         .chars()
         .map(|c| if c == ' ' { '_' } else { c })
         .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
@@ -1365,6 +1407,8 @@ mod tests {
         // Apostrophes and other punctuation are dropped, not replaced.
         assert_eq!(to_wfm_slug("Vay Hek's Frequency"), "vay_heks_frequency");
         assert_eq!(to_wfm_slug("Já Prime"), "j_prime"); // non-ascii dropped
+        // "&" is spelled out as "and", matching warframe.market's own slugs.
+        assert_eq!(to_wfm_slug("Silva & Aegis Prime"), "silva_and_aegis_prime");
     }
 
     #[test]

@@ -5,18 +5,12 @@ import { TAURI_COMMANDS, TAURI_EVENTS } from "../constants/tauri";
 import { PREFERENCE_KEYS } from "../constants/preferences";
 import type { ClockFormat } from "../types/settings";
 import { parseControls, purchaseSlugs, VIEW_OPTIONS, type MasteryControls, type ResultView } from "./suggestions";
-import { pillSummary } from "./topBar";
 import Collection, { Progress } from "./Collection";
 import WhatNext from "./WhatNext";
 import TargetMr from "./TargetMr";
 import type { InventoryItem } from "../types/items";
 import type { MasteryOverview, MasteryProvenance } from "../types/mastery";
-import { MST_ROOT, MST_VIEWS, MST_VIEW_SWITCH, MST_BODY, MST_EMPTY, MST_SELECT, filterBtnClass, pillClass } from "./masteryStyles";
-
-function ProvenancePill({ provenance, now, clockFormat }: { provenance: MasteryProvenance; now: number; clockFormat: ClockFormat }) {
-  const { state, text, title } = pillSummary(provenance, now, clockFormat);
-  return <span className={pillClass(state)} title={title}>{text}</span>;
-}
+import { MST_ROOT, MST_VIEWS, MST_VIEW_SWITCH, MST_BODY, MST_EMPTY, MST_SELECT, filterBtnClass } from "./masteryStyles";
 
 interface Props {
   /** Only a change signal: the overview itself comes from the backend. */
@@ -124,7 +118,6 @@ export default function Mastery({ inventory, refreshKey, clockFormat, tracked, o
           ))}
         </div>
         {overview && <Progress counts={overview.counts} label="All" />}
-        {overview && <ProvenancePill provenance={overview.provenance} now={now} clockFormat={clockFormat} />}
         <label className={MST_SELECT} title="Only what is not blocked, without the filters">
           <input type="checkbox" checked={controls.easy} onChange={e => update({ easy: e.target.checked })} />
           Easy mode
