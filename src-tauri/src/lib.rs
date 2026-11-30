@@ -355,9 +355,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             if by_name.is_empty() { return; }
             *state.relics_run_prices.lock().unwrap_or_else(|e| e.into_inner()) = by_name;
             for (slug, price) in by_slug {
-                if !state.wfm.is_price_cached(&slug) {
-                    state.wfm.cache_price(slug, Some(price));
-                }
+                state.wfm.cache_price_bulk(slug, Some(price));
             }
             let _ = app_handle.emit(events::BULK_PRICES_UPDATED, ());
         });

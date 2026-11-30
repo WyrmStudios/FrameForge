@@ -1,7 +1,7 @@
 import { RELIC_REFINEMENT_SUFFIX, RELIC_SUGGESTION_THRESHOLD } from "../constants/relics.ts";
 import { isOrigin, routeText, SOURCE_UNKNOWN } from "../constants/routes.ts";
 import { formatAge, formatCount as n } from "../lib/formatters.ts";
-import type { Access, Baro, Coverage, FormaGate, Listing, MasteryOverview, MasteryState, Opportunity, Purchase, Stage, VendorOffer } from "../types/mastery";
+import type { Access, Baro, Blocker, Coverage, FormaGate, Listing, MasteryOverview, MasteryState, Opportunity, Purchase, Stage, VendorOffer } from "../types/mastery";
 
 export type MasteryView = "whatnext" | "target" | "collection";
 export type ResultView = "suggestions" | "relics" | "platinum";
@@ -112,7 +112,35 @@ export function parseControls(raw: string | null): MasteryControls {
   };
 }
 
-export const ACCESS_LABELS: Record<Access, string> = { available: "Available", blocked: "Blocked", unknown: "Unknown access" };
+/**
+ * Buckets every Blocker kind into one of five player-facing reasons, colour-matched to Foundry's
+ * tokens. `drop_sources_unknown` has no bucket of its own yet (dropped for now rather than guessed
+ * at) — an opportunity blocked only on that falls through to the no-blocker, "available" status.
+ */
+const BLOCKER_BUCKET: Partial<Record<Blocker["kind"], { label: string; tone: string }>> = {
+  still_building: { label: "In Foundry", tone: "foundry-status" },
+  mastery_rank_below: { label: "Blocked by MR", tone: "danger" },
+  mastery_rank_unknown: { label: "Blocked by MR", tone: "danger" },
+  credits_short: { label: "Blocked by Credits", tone: "danger" },
+  credit_cost_unknown: { label: "Blocked by Credits", tone: "danger" },
+  credits_unknown: { label: "Blocked by Credits", tone: "danger" },
+  standing_unknown: { label: "Blocked by Standing", tone: "danger" },
+  standing_rank_below: { label: "Blocked by Standing", tone: "danger" },
+  standing_short: { label: "Blocked by Standing", tone: "danger" },
+  missing_gate: { label: "Blocked by StarChart", tone: "danger" },
+  junction_tasks_unknown: { label: "Blocked by StarChart", tone: "danger" },
+  node_unlock_unknown: { label: "Blocked by StarChart", tone: "danger" },
+  baro_away: { label: "Blocked by Baro", tone: "danger" },
+  baro_not_stocking: { label: "Blocked by Baro", tone: "danger" },
+  baro_visit_unknown: { label: "Blocked by Baro", tone: "danger" },
+};
+
+/** A single status pill replacing the old access pill + mastery-state pill: one bucket per opportunity. */
+export function statusPill(o: Opportunity): { label: string; tone: string } {
+  const bucket = o.blockers.map(b => BLOCKER_BUCKET[b.kind]).find((b): b is { label: string; tone: string } => b != null);
+  if (bucket) return bucket;
+  return { label: o.stage === "craft" ? "Craftable" : o.stage === "acquire" ? "Acquireable" : "Available", tone: "accent" };
+}
 
 export const STAGE_ORDER: readonly Stage[] = ["level_claim", "craft", "acquire", "unsourced"];
 

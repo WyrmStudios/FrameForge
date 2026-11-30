@@ -102,8 +102,10 @@ pub(crate) fn start_wfm_queue(app: tauri::AppHandle, state: State<'_, AppState>)
                 }
             };
 
-            // Skip if already cached (avoid redundant API calls within a session).
-            if wfm.is_price_cached(&slug) { continue; }
+            // Skip only if a genuine live fetch is still fresh — a Bulk-sourced
+            // entry (the FrameForgePricing/relics.run mirror) must not block this
+            // queue from fetching/refining the slug's real price.
+            if wfm.is_live_price_cached(&slug) { continue; }
 
             // Fetch — the rate limiter inside enforces the 3 req/sec limit.
             let price = match wfm.price_with_fallback(&slug) {
@@ -141,14 +143,15 @@ pub(crate) fn start_wfm_queue(app: tauri::AppHandle, state: State<'_, AppState>)
 }
 
 /// Add slugs to the normal-priority WFM price queue.
-/// Slugs already cached in-memory are silently skipped.
+/// Slugs with a still-fresh live-fetched price are silently skipped; a
+/// Bulk-sourced (relics.run mirror) entry does not count and gets enqueued.
 #[tauri::command]
 pub(crate) fn wfm_queue_prices(state: State<'_, AppState>, url_names: Vec<String>) {
     let mut q = state.wfm_price_queue.lock().unwrap_or_else(|e| e.into_inner());
     // Snapshot existing queue entries to deduplicate without holding a borrow during push_back.
     let already_queued: std::collections::HashSet<String> = q.iter().cloned().collect();
     for slug in url_names {
-        if !state.wfm.is_price_cached(&slug) && !already_queued.contains(&slug) {
+        if !state.wfm.is_live_price_cached(&slug) && !already_queued.contains(&slug) {
             q.push_back(slug);
         }
     }

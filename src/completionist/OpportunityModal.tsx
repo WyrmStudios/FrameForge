@@ -12,7 +12,7 @@ import { dayAndClock, formatUnixTime } from "../lib/formatters";
 import type { ClockFormat } from "../types/settings";
 import { availableText, ingredients, stateLabel } from "../lib/ingredients";
 import { distinct, isBlueprint } from "../lib/craftPlan";
-import { ACCESS_LABELS, acquisitionLines, actionText, alsoNeedsText, chanceText, sourceLines } from "./suggestions";
+import { acquisitionLines, actionText, alsoNeedsText, chanceText, sourceLines, statusPill } from "./suggestions";
 import type { Opportunity, Requirement } from "../types/mastery";
 import type { RecipeComponent } from "../types/items";
 import { MST_MR, pillClass, MST_PILL_KIND, MST_OPP_BLOCKERS, MST_OPP_ACTION, OPP_SOURCE, OPP_ACQUISITION, OPP_STATE, OPP_MODAL_OVERLAY, OPP_MODAL, OPP_MODAL_HEADER, OPP_MODAL_TITLE, OPP_MODAL_BODY, recipeRowClass, RECIPE_CHEVRON, RECIPE_CHEVRON_LEAF, RECIPE_NAME, RECIPE_COUNTS } from "./masteryStyles";
@@ -89,6 +89,7 @@ export function OpportunityModal({ opportunity: o, notes = [], now, clockFormat,
   const rows = useMemo(() => o.craft ? ingredients(o.craft) : [], [o.craft]);
   const credits = rows.find(r => r.unique_name === CREDITS_PATH);
   const lineProps = { rows, opportunity: o, now, depth: 0 };
+  const status = statusPill(o);
   return (
     <dialog className={OPP_MODAL_OVERLAY} {...modal}>
       <div className={OPP_MODAL} onClick={e => e.stopPropagation()}>
@@ -101,7 +102,7 @@ export function OpportunityModal({ opportunity: o, notes = [], now, clockFormat,
           {o.relic && (
             <span className={pillClass(`relic-${o.relic.coverage.kind}`)}><span className={MST_PILL_KIND}>Relics</span> {chanceText(o.relic.coverage)}</span>
           )}
-          <span className={pillClass(o.access)}>{ACCESS_LABELS[o.access]}</span>
+          <span className={pillClass(status.tone)}>{status.label}</span>
           <ModalCloseButton onClick={onClose}>✕</ModalCloseButton>
         </div>
         <div className={OPP_MODAL_BODY}>

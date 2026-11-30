@@ -306,12 +306,21 @@ export function useInventoryData(): UseInventoryDataReturn {
       setSubsummedWarframes(s);
     }
 
-    // XPInfo from API → fill mastery data for items no longer owned (memory scanner can't see these)
+    // XPInfo from API → fill mastery data for items no longer owned (memory scanner can't see these).
+    // Rank mirrors mastery_rules.rs's xp_to_rank/affinity_base/rank_cap: 1000·rank² for warframe-like
+    // equipment, 500·rank² for everything else, capped at 40 for Necramechs and 30 otherwise (a linear
+    // xp/30000 approximation used to run here and silently zeroed every item under 30,000 XP).
     if (Array.isArray(data.XPInfo)) {
       const xpMastery: Record<string, number> = {};
       for (const x of data.XPInfo) {
         if (!x.ItemType || x.XP == null) continue;
-        xpMastery[x.ItemType] = Math.min(30, Math.floor(x.XP / 30_000));
+        const path: string = x.ItemType;
+        const warframeLike = path.includes("/Powersuits/") || path.includes("/SentinelPowersuits/")
+          || path.endsWith("PetPowerSuit") || path.includes("/MoaPetParts/") || path.includes("/ZanukaPetParts/")
+          || path.includes("/Vehicles/Hoverboard/") || path.endsWith("/RailJack/DefaultHarness");
+        const base = warframeLike ? 1000 : 500;
+        const cap = path.includes("/EntratiMech/") ? 40 : 30;
+        xpMastery[path] = Math.min(cap, Math.floor(Math.sqrt(Math.max(0, x.XP) / base)));
       }
       setMasteryData(prev => ({ ...xpMastery, ...prev }));
       invoke("save_mastery_data", { data: xpMastery }).catch(() => {});

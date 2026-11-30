@@ -28,7 +28,7 @@ pub(crate) async fn refresh_bulk_prices(app: tauri::AppHandle, state: State<'_, 
 
     *state.relics_run_prices.lock().map_err(|e| e.to_string())? = by_name;
     for (slug, price) in by_slug {
-        state.wfm.cache_price(slug, Some(price));
+        state.wfm.cache_price_bulk(slug, Some(price));
     }
     let _ = app.emit(crate::events::BULK_PRICES_UPDATED, ());
     Ok(())
@@ -118,7 +118,7 @@ pub fn refresh_bulk_prices_task(app: &tauri::AppHandle, _force: bool) -> Result<
     }
     *state.relics_run_prices.lock().unwrap_or_else(|e| e.into_inner()) = by_name;
     for (slug, price) in by_slug {
-        state.wfm.cache_price(slug, Some(price));
+        state.wfm.cache_price_bulk(slug, Some(price));
     }
     let _ = app.emit(crate::events::BULK_PRICES_UPDATED, ());
     Ok(())

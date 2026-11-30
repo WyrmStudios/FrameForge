@@ -180,7 +180,15 @@ impl MasteryProgress {
     /// Without this, API-sourced rank data was only ever consulted once, via
     /// `import_pre_provenance`, and then discarded forever the moment the
     /// first live scan landed.
-    pub(crate) fn apply_api_ranks(&mut self, ranks: &HashMap<String, u32>) -> bool {
+    ///
+    /// A successful call confirms `equipment`, the same way the rest of the
+    /// app treats the Companion API as authoritative once it's enabled and
+    /// reporting (see `inventory`'s merge in App.tsx) — a live blob scan is
+    /// not the only source trusted to say "absent means rank 0", or that
+    /// reading would never leave Unknown on an account whose memory scan
+    /// never happens to catch the FULL_ACCOUNT blob at the orbiter.
+    pub(crate) fn apply_api_ranks(&mut self, ranks: &HashMap<String, u32>, now: i64) -> bool {
+        if ranks.is_empty() { return false; }
         let mut changed = false;
         for (path, &rank) in ranks {
             let affinity = rank_to_affinity(rank, path);
@@ -190,10 +198,13 @@ impl MasteryProgress {
                 changed = true;
             }
         }
+        // A report that merely confirms already-maxed ranks (no affinity increase)
+        // must still promote `equipment` the first time it's seen — otherwise an
+        // account whose items are all at their rank cap can never leave Unconfirmed,
+        // and every absent item keeps reading as Unknown instead of rank 0.
+        if self.record.equipment.state != ProvenanceState::Confirmed { changed = true; }
         if !changed { return false; }
-        if self.record.equipment.state == ProvenanceState::Unknown {
-            self.record.equipment = Provenance { state: ProvenanceState::Unconfirmed, observed_at: None };
-        }
+        self.record.equipment = Provenance { state: ProvenanceState::Confirmed, observed_at: Some(now) };
         self.save();
         true
     }
@@ -337,30 +348,47 @@ mod tests {
     }
 
     #[test]
-    fn api_ranks_gap_fill_equipment_without_overriding_a_fresher_scan() {
+    fn api_ranks_confirm_equipment_without_overriding_a_fresher_scan() {
         let (_dir, _path, mut progress) = fresh("api-ranks");
-        assert!(!progress.apply_api_ranks(&HashMap::new()), "empty map changes nothing");
+        assert!(!progress.apply_api_ranks(&HashMap::new(), 500), "empty map changes nothing");
         assert_eq!(progress.record().equipment, Provenance::default());
 
-        assert!(progress.apply_api_ranks(&[(BRATON.to_string(), 12)].into()));
+        assert!(progress.apply_api_ranks(&[(BRATON.to_string(), 12)].into(), 500));
         let a = progress.record();
-        assert_eq!(a.equipment, Provenance { state: ProvenanceState::Unconfirmed, observed_at: None }, "Unknown becomes Unconfirmed, same as a pre-scan import");
+        assert_eq!(a.equipment, Provenance { state: ProvenanceState::Confirmed, observed_at: Some(500) }, "the Companion API is as authoritative as a live scan once it reports something, matching how the rest of the app treats it when enabled");
         assert_eq!(xp_to_rank(a.affinity[BRATON], BRATON), 12);
 
         let scanned_braton = rank_to_affinity(20, BRATON);
         progress.apply_blob(Some(&affinity(&[(BRATON, scanned_braton)])), None, None, None, 1_000);
         assert_eq!(progress.record().equipment.state, ProvenanceState::Confirmed);
 
-        assert!(!progress.apply_api_ranks(&[(BRATON.to_string(), 15)].into()), "a lower API rank than the live scan already confirmed changes nothing");
+        assert!(!progress.apply_api_ranks(&[(BRATON.to_string(), 15)].into(), 1_500), "a lower API rank than the live scan already confirmed changes nothing");
         assert_eq!(progress.record().affinity[BRATON], scanned_braton);
 
-        assert!(progress.apply_api_ranks(&[(KUVA.to_string(), 40)].into()), "the API still gap-fills an item the scan never mentioned");
+        assert!(progress.apply_api_ranks(&[(KUVA.to_string(), 40)].into(), 1_500), "the API still gap-fills an item the scan never mentioned");
         let a = progress.record();
         assert_eq!(xp_to_rank(a.affinity[KUVA], KUVA), 40);
-        assert_eq!(a.equipment.state, ProvenanceState::Confirmed, "gap-fill doesn't downgrade an already-confirmed state");
+        assert_eq!(a.equipment, Provenance { state: ProvenanceState::Confirmed, observed_at: Some(1_500) }, "gap-fill re-confirms with its own timestamp");
 
         progress.apply_blob(Some(&affinity(&[(BRATON, scanned_braton)])), None, None, None, 2_000);
         assert!(!progress.record().affinity.contains_key(KUVA), "the next scan still wholesale-replaces affinity, same as any other confirmed field");
+    }
+
+    #[test]
+    fn api_ranks_confirm_equipment_even_when_already_at_cap() {
+        // Regression: an account whose items were previously imported at their rank
+        // cap (e.g. via import_pre_provenance from an old cache) has nothing left to
+        // raise, so `changed` from the affinity loop alone stays false forever and
+        // `equipment` could never leave Unknown/Unconfirmed — every absent item then
+        // reads as Unknown instead of rank 0, no matter how many times the API reports in.
+        let (_dir, _path, mut progress) = fresh("api-ranks-at-cap");
+        progress.record.affinity.insert(BRATON.to_string(), rank_to_affinity(30, BRATON));
+        assert_eq!(progress.record().equipment.state, ProvenanceState::Unknown);
+
+        assert!(progress.apply_api_ranks(&[(BRATON.to_string(), 30)].into(), 500), "a report that only confirms an already-maxed rank must still promote equipment");
+        assert_eq!(progress.record().equipment, Provenance { state: ProvenanceState::Confirmed, observed_at: Some(500) });
+
+        assert!(!progress.apply_api_ranks(&[(BRATON.to_string(), 30)].into(), 1_000), "once already confirmed, an unchanged report has nothing left to persist");
     }
 
     #[test]

@@ -39,11 +39,10 @@ export const MST_PROGRESS_FILL = "h-full rounded-3 bg-accent transition-[width] 
 export const MST_PROGRESS_LABEL = "whitespace-nowrap text-12 text-muted";
 
 const PILL = "shrink-0 whitespace-nowrap rounded-5 border px-2 py-0.5 text-11 font-semibold";
-const PILL_WARNING = "border-warning/30 bg-warning/10 text-warning";
 const PILL_TONES: Record<string, string> = {
-  unknown: PILL_WARNING,
-  unconfirmed: PILL_WARNING,
-  blocked: "border-danger/30 bg-danger/10 text-danger",
+  accent: "border-accent/30 bg-accent/10 text-accent",
+  "foundry-status": "border-foundry-status/30 bg-foundry-status/10 text-foundry-status",
+  danger: "border-danger/30 bg-danger/10 text-danger",
   "relic-complete": "border-refinement-flawless/30 bg-refinement-flawless/10 text-refinement-flawless",
   done: "border-success/30 bg-success/10 text-success",
 };
