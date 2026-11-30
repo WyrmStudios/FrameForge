@@ -92,6 +92,14 @@ pub(crate) fn set_api_log(enabled: bool, state: State<'_, AppState>) {
     state.api_log_enabled.store(enabled, Ordering::SeqCst);
 }
 
+/// Enable or disable the Warframe Companion API data source. Checked by
+/// scan_warframe_credentials/fetch_warframe_inventory so the setting actually
+/// stops the memory scan + network request, not just the UI's use of the data.
+#[tauri::command]
+pub(crate) fn set_companion_api_enabled(enabled: bool, state: State<'_, AppState>) {
+    state.companion_api_enabled.store(enabled, Ordering::SeqCst);
+}
+
 /// Enable or disable the WFM trade-whisper debug log. Off by default —
 /// high-volume traders can generate a lot of entries.
 #[tauri::command]

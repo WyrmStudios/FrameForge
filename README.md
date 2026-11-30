@@ -117,11 +117,10 @@ Tabbed sidebar layout: **General** (Foundry page size, scanner, API, account inf
 
 ## EULA Transparency
 
-One feature touches a EULA grey area and is **off by default** with an explicit opt-in warning:
+Two features touch a EULA grey area and are **off by default** with an explicit opt-in warning:
 
 - **Memory Scanner** — `ReadProcessMemory` for live inventory. Read-only, same API as Overwolf.
-
-The **Warframe Companion API** (`api.warframe.com/api/inventory.php`) has been **temporarily suspended**. DE confirmed third-party tools run at your own risk but could not clarify whether this specific undocumented endpoint is permitted. The feature is disabled until clearer guidance is received.
+- **Warframe Companion API** (`api.warframe.com/api/inventory.php`) — account credentials are scanned from memory and used to call DE's own account-inventory endpoint. DE confirmed third-party tools run at your own risk but could not give specific guidance on this undocumented endpoint, so it's opt-in rather than on by default. Toggle it in Settings → General; when off, FrameForge does not scan for credentials or make the request.
 
 Everything else (Foundry, Market, Relics, Timers, Statistics) runs on public data only.
 

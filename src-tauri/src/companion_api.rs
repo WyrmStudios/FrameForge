@@ -12,7 +12,10 @@ use crate::{memory_scanner, truncate_chars};
 /// Scan all Warframe memory regions for the session credentials (accountId + nonce).
 /// These are placed in memory by the game itself after login — we never handle passwords.
 #[tauri::command]
-pub(crate) async fn scan_warframe_credentials() -> Result<(String, String, String), String> {
+pub(crate) async fn scan_warframe_credentials(state: State<'_, AppState>) -> Result<(String, String, String), String> {
+    if !state.companion_api_enabled.load(Ordering::SeqCst) {
+        return Err("Warframe API is disabled in Settings".to_string());
+    }
     tauri::async_runtime::spawn_blocking(scan_warframe_credentials_sync)
         .await
         .map_err(|e| e.to_string())?
@@ -337,6 +340,9 @@ fn urlencoding(s: &str) -> String {
 /// Fetch the player's full inventory from the Warframe companion API.
 #[tauri::command]
 pub(crate) async fn fetch_warframe_inventory(account_id: String, nonce: String, steam_id: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    if !state.companion_api_enabled.load(Ordering::SeqCst) {
+        return Err("Warframe API is disabled in Settings".to_string());
+    }
     let log_enabled = state.api_log_enabled.load(Ordering::SeqCst);
     let log_dir     = state.api_log_dir.clone();
 
