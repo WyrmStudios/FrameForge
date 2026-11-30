@@ -129,8 +129,8 @@ export default function App() {
   const { ctxMenu, open: openCtx, close: closeCtx } = useContextMenu();
 
   // ── Custom hooks ──────────────────────────────────────────────────────────
-  const inv = useInventoryData();
-  const settings = useSettings(inv.setMonitoring);
+  const settings = useSettings();
+  const inv = useInventoryData(settings.companionApiEnabled);
   const modular = useModularWindow();
   const timerPreferences = useTimerPreferences();
   const arbitrationPreferences = useArbitrationPreferences();
@@ -195,11 +195,20 @@ export default function App() {
     setQuantities, setApiQuantities, setApiModCopies,
     setScannerMods, setMasteryData, setArchonShards,
     setFormaData, setChangeLog, setLastChanged, setWfConnected,
-    setItemsRefreshKey,
+    setItemsRefreshKey, setMonitoring,
   } = inv;
 
   const overlays = useOverlays(setQuantities);
   const { overlayStatus } = overlays;
+
+  // ── Memory scanner toggle ───────────────────────────────────────────────────
+  useEffect(() => {
+    if (memoryScannerEnabled) {
+      invoke("start_monitor").then(() => setMonitoring(true)).catch(() => {});
+    } else {
+      invoke("stop_monitor").then(() => setMonitoring(false)).catch(() => {});
+    }
+  }, [memoryScannerEnabled, setMonitoring]);
 
   // ── Remaining local state (not in any hook) ──────────────────────────────
   const [memoryProbing, setMemoryProbing] = useState(false);

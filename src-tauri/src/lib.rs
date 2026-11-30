@@ -559,6 +559,7 @@ pub fn run() {
             blob_log_dir,
             api_log_enabled: Arc::new(AtomicBool::new(false)),
             api_log_dir,
+            companion_api_enabled: Arc::new(AtomicBool::new(false)),
             wfm_whisper_log_enabled: Arc::new(AtomicBool::new(false)),
             wfm: {
                 let w = Arc::new(Wfm::new());
@@ -619,6 +620,7 @@ pub fn run() {
             diagnostics::toggle_raw_scan,
             diagnostics::set_blob_log,
             diagnostics::set_api_log,
+            diagnostics::set_companion_api_enabled,
             diagnostics::set_wfm_whisper_log,
             diagnostics::get_app_version,
             diagnostics::set_app_version,

@@ -70,7 +70,7 @@ interface UseInventoryDataReturn {
   setPlayerName: React.Dispatch<React.SetStateAction<string | null>>;
 }
 
-export function useInventoryData(): UseInventoryDataReturn {
+export function useInventoryData(companionApiEnabled: boolean): UseInventoryDataReturn {
   // ── State ───────────────────────────────────────────────────────────────────
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
   const [quantities, setQuantities] = useState<QuantityMap>({});
@@ -584,7 +584,7 @@ export function useInventoryData(): UseInventoryDataReturn {
 
   // ── Auto-refresh API: 60 s while connecting, 300 s once connected ──────────
   useEffect(() => {
-    if (COMPANION_API_SUSPENDED) {
+    if (COMPANION_API_SUSPENDED || !companionApiEnabled) {
       setWfConnected(false);
       wfConnectedRef.current = false;
       return;
@@ -629,7 +629,7 @@ export function useInventoryData(): UseInventoryDataReturn {
 
     doFetch();
     return () => { cancelled = true; clearTimeout(timeoutId); };
-  }, [applyInventoryData]); // eslint-disable-line
+  }, [applyInventoryData, companionApiEnabled]); // eslint-disable-line
 
   // ── Persist API inventory data to inventory_state_cache.json via Rust ──────
   useEffect(() => {

@@ -98,9 +98,7 @@ interface UseSettingsReturn {
   loadSettings: () => Promise<SettingsFile | null>;
 }
 
-export function useSettings(
-  setMonitoring: React.Dispatch<React.SetStateAction<boolean>>,
-): UseSettingsReturn {
+export function useSettings(): UseSettingsReturn {
   // ── Settings state ──────────────────────────────────────────────────────────
   const [memoryScannerEnabled, setMemoryScannerEnabled] = useState(false);
   const [blobLogEnabled, setBlobLogEnabled] = useState(false);
@@ -303,15 +301,6 @@ export function useSettings(
     }
   }, []);
 
-  // ── Memory scanner toggle ───────────────────────────────────────────────────
-  useEffect(() => {
-    if (memoryScannerEnabled) {
-      invoke("start_monitor").then(() => setMonitoring(true)).catch(() => {});
-    } else {
-      invoke("stop_monitor").then(() => setMonitoring(false)).catch(() => {});
-    }
-  }, [memoryScannerEnabled, setMonitoring]);
-
   // ── Blob log toggle ─────────────────────────────────────────────────────────
   useEffect(() => {
     invoke("set_blob_log", { enabled: blobLogEnabled }).catch(() => {});
@@ -321,6 +310,13 @@ export function useSettings(
   useEffect(() => {
     invoke("set_api_log", { enabled: apiLogEnabled }).catch(() => {});
   }, [apiLogEnabled]); // eslint-disable-line
+
+  // ── Companion API toggle ────────────────────────────────────────────────────
+  // Mirrored into Rust so scan_warframe_credentials/fetch_warframe_inventory
+  // actually stop when this is off, not just the UI's use of their data.
+  useEffect(() => {
+    invoke("set_companion_api_enabled", { enabled: companionApiEnabled }).catch(() => {});
+  }, [companionApiEnabled]); // eslint-disable-line
 
   // ── WFM whisper log toggle ───────────────────────────────────────────────────
   useEffect(() => {
