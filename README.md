@@ -1,4 +1,4 @@
-# FrameForge `v4.8.0`
+# FrameForge
 
 A desktop companion for Warframe — live inventory, market prices, trading, timers, relic overlay, and riven analysis. Read-only, no game modification.
 
