@@ -12,19 +12,30 @@ interface HeaderStatusBadgesProps {
   playerName: string | null;
   pendingUpdate: string | null;
   updateInstalling: boolean;
+  updateProgress: { downloaded: number; total: number | null } | null;
+  updateError: string | null;
   inventoryLoaded: boolean;
   onInstallUpdate: () => void;
   onDismissUpdate: () => void;
 }
 
 export default function HeaderStatusBadges({
-  masteryRank, playerName, pendingUpdate, updateInstalling, inventoryLoaded, onInstallUpdate, onDismissUpdate,
+  masteryRank, playerName, pendingUpdate, updateInstalling, updateProgress, updateError, inventoryLoaded, onInstallUpdate, onDismissUpdate,
 }: HeaderStatusBadgesProps) {
   return (
     <>
       {masteryRank !== null && <span className={MASTERY_BADGE} title="Mastery Rank">MR {masteryRank}</span>}
       {playerName && <span className={PLAYER_NAME_BADGE} title="Logged-in Warframe account">{playerName}</span>}
-      {pendingUpdate && <UpdateBadge version={pendingUpdate} installing={updateInstalling} onInstall={onInstallUpdate} onDismiss={onDismissUpdate} />}
+      {pendingUpdate && (
+        <UpdateBadge
+          version={pendingUpdate}
+          installing={updateInstalling}
+          progress={updateProgress}
+          error={updateError}
+          onInstall={onInstallUpdate}
+          onDismiss={onDismissUpdate}
+        />
+      )}
       {inventoryLoaded && <span className={BLOB_STATUS_BADGE} title="Inventory loaded from Warframe memory">Inventory Loaded</span>}
     </>
   );
