@@ -993,7 +993,7 @@ export default function App() {
         {visitedModules.has("companions") && (
         <KeepMountedWhenHidden active={activeModule === "companions"}>
           <ErrorBoundary>
-            <Companions companions={inv.companions} />
+            <Companions companions={inv.companions} inventory={inventory} />
           </ErrorBoundary>
         </KeepMountedWhenHidden>
         )}

@@ -14,20 +14,28 @@ export interface RawArchonShard {
 export interface ColorSwatch {
   name: string;
   hex: string;
+  path: string;
+}
+
+export interface TraitValue {
+  name: string;
+  path: string;
 }
 
 export interface ResolvedCompanion {
   item_type: string;
-  species: "kubrow" | "kavat";
+  species: "kubrow" | "kavat" | "vulpaphyla" | "predasite";
   breed_name: string;
   pet_name?: string | null;
-  body_type?: string | null;
+  body_type?: TraitValue | null;
   size?: string | null;
-  colors: ColorSwatch[];
-  pattern?: string | null;
+  // Fixed-length (4), one slot per colorLabels entry — a `null` slot means
+  // that trait key was absent from the game data, not that it's unresolvable.
+  colors: (ColorSwatch | null)[];
+  pattern?: TraitValue | null;
   eye_color?: ColorSwatch | null;
-  head_type?: string | null;
-  tail_type?: string | null;
+  head_type?: TraitValue | null;
+  tail_type?: TraitValue | null;
   gender?: string | null;
   is_puppy: boolean;
   prints_remaining?: number | null;
