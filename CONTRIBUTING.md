@@ -14,6 +14,7 @@ Thanks for wanting to help out.
 3. Open a PR into `dev`.
 4. The maintainer reviews, merges into `dev`, and does a manual test pass (`pnpm tauri dev`) — there's no automated test suite yet, see below.
 5. Periodically, `dev` gets promoted to `main` and a new release is cut.
+   - Maintainer note: `main` only ever receives squash commits, so it shares no commit history with `dev` past the branch point. **Right after a `dev` → `main` PR is merged — before any new work lands on `dev` — sync `dev` with `main`** (`git fetch origin main && git merge origin/main` on `dev`, resolve the version files in `dev`'s favor, re-run `cargo build --lib` to regenerate `Cargo.lock`, commit, push). Deferring this until the next PR is about to open guarantees a version-file merge conflict, since it has happened for every release that skipped this step.
 
 ## Before you open a PR
 

@@ -221,9 +221,11 @@ pub struct BlobPendingRecipe {
     pub completion_ms: i64,
 }
 
-/// One owned Kubrow or Kavat (true companions only — Infested Vulpaphyla/Predasite,
-/// which share the same `KubrowPets` blob array under `/Lotus/Types/Friendly/Pets/
-/// CreaturePets/...`, are filtered out at parse time and never produce an entry here).
+/// One owned Kubrow, Kavat, Vulpaphyla, or Predasite — all four share the same
+/// `KubrowPets` blob array (Infested Vulpaphyla/Predasite under `/Lotus/Types/
+/// Friendly/Pets/CreaturePets/...`, true Kubrow/Kavat under `/Lotus/Types/Game/
+/// {KubrowPet,CatbrowPet}/...`); species classification happens downstream in
+/// `companions::resolve_companion`, not here.
 ///
 /// `details` is kept as the raw, unmodified `Details` sub-object. The real field
 /// names for appearance traits (size, body type, colors, pattern, eyes, head/tail
@@ -833,13 +835,12 @@ pub fn parse_full_account_blob(raw: &[u8]) -> Option<BlobInventory> {
                     .map(|a| a.iter().filter_map(|p| p.as_str().map(String::from)).collect())
                     .unwrap_or_default();
                 let pet_name = e["Details"]["Name"].as_str().map(String::from);
-                // True Kubrows/Kavats only — Infested Vulpaphyla/Predasite live in the
-                // same KubrowPets array under /Lotus/Types/Friendly/Pets/CreaturePets/
-                // and get their own tab later, not this one.
-                if sec == "KubrowPets"
-                    && (it.starts_with("/Lotus/Types/Game/KubrowPet/")
-                        || it.starts_with("/Lotus/Types/Game/CatbrowPet/"))
-                {
+                // Covers true Kubrows/Kavats AND Infested Vulpaphyla/Predasite — both
+                // live in this same KubrowPets array, just under different ItemType
+                // prefixes. Species classification (and dropping anything that isn't
+                // actually a companion breed) is `companions::resolve_companion`'s job,
+                // not this scanner's — keep that logic in one place.
+                if sec == "KubrowPets" {
                     companions.push(BlobCompanionEntry {
                         item_type: it.to_string(),
                         pet_name:  pet_name.clone(),
@@ -2045,6 +2046,24 @@ mod section_baseline_tests {
         assert_eq!(inv.credits, 5);
         assert!(inv.sections.iter().any(|s| s == "Suits"));
         assert!(!inv.sections.iter().any(|s| s == "Sentinels"));
+    }
+
+    #[test]
+    fn kubrow_pets_section_captures_both_true_companions_and_infested_variants() {
+        let padding = "x".repeat(60_000);
+        let blob = format!(
+            r#"{{"SubscribedToEmails":0,"RegularCredits":5,"PremiumCredits":0,"PlayerLevel":3,"XPInfo":[],
+"Suits":[{{"ItemType":"/Lotus/Powersuits/Test/Test"}}],"MiscItems":[],"RawUpgrades":[],"Upgrades":[],"MechSuits":[],
+"KubrowPets":[
+{{"ItemType":"/Lotus/Types/Game/KubrowPet/FurtiveKubrowPetPowerSuit","Details":{{"Name":"Rex"}}}},
+{{"ItemType":"/Lotus/Types/Friendly/Pets/CreaturePets/VulpineInfestedCatbrowPetPowerSuit","Details":{{"Name":"Sly"}}}}
+],
+"_pad":"{padding}","DeathSquadable":false}}"#
+        );
+        let inv = parse_full_account_blob(blob.as_bytes()).expect("blob with a KubrowPets section must parse");
+        assert_eq!(inv.companions.len(), 2, "both the true Kubrow and the Infested Vulpaphyla must reach blob.companions");
+        assert!(inv.companions.iter().any(|c| c.item_type == "/Lotus/Types/Game/KubrowPet/FurtiveKubrowPetPowerSuit"));
+        assert!(inv.companions.iter().any(|c| c.item_type == "/Lotus/Types/Friendly/Pets/CreaturePets/VulpineInfestedCatbrowPetPowerSuit"));
     }
 
     #[test]
