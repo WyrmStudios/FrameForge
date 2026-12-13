@@ -72,6 +72,14 @@ pub struct RelicReward {
     pub chance: Option<f64>,
 }
 
+/// "2X Forma Blueprint" is two copies of the Forma Blueprint in one drop.
+pub(crate) fn split_reward_count(name: &str) -> (u32, &str) {
+    match name.split_once("X ") {
+        Some((n, rest)) if !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) => (n.parse().unwrap_or(1).max(1), rest),
+        _ => (1, name),
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct SyndicateOffer {
     pub unique_name: String,
@@ -633,6 +641,13 @@ fn fetch_items_with(
             }
             continue;
         };
+        // A required category answering with `[]` or a non-list body is the
+        // same hollowing-out risk as an unreachable one: it would silently
+        // contribute zero items and the gutted catalogue would then be cached
+        // over the last good one.
+        if spec.required && json.as_array().is_none_or(Vec::is_empty) {
+            return Err(format!("{} holds no item list", spec.name));
+        }
         if let Some(tag) = resolved.etag {
             etags.insert(spec.name.clone(), tag);
         }
@@ -2318,6 +2333,35 @@ mod tests {
 
         assert!(out.json.is_none());
         assert!(out.etag.is_none());
+    }
+
+    #[test]
+    fn split_reward_count_extracts_the_copy_prefix() {
+        assert_eq!(split_reward_count("2X Forma Blueprint"), (2, "Forma Blueprint"));
+        assert_eq!(split_reward_count("10X Endo"), (10, "Endo"));
+        assert_eq!(split_reward_count("Forma Blueprint"), (1, "Forma Blueprint"));
+        assert_eq!(split_reward_count("Xenia Prime Chassis"), (1, "Xenia Prime Chassis"));
+        assert_eq!(split_reward_count("0X Nothing"), (1, "Nothing"), "a zero prefix floors to one copy");
+    }
+
+    #[test]
+    fn a_required_category_that_arrives_hollow_fails_the_build() {
+        // A required category answering with "[]" or a non-list body must not
+        // be cached over the last good catalogue — same risk as it being
+        // unreachable, just via a 200 instead of a network error.
+        for hollow in ["[]", "{}"] {
+            let store = MemStore::default();
+            let fetch = |url: &str, _: Option<&str>| {
+                if url.ends_with("/Mods.json") {
+                    Ok(Fetched::New(hollow.to_string(), Some("tag".into())))
+                } else {
+                    Ok(Fetched::New("[1]".to_string(), Some("tag".into())))
+                }
+            };
+            let out = fetch_items_with(None, false, &fetch, &store);
+            let Err(e) = out else { panic!("{hollow} must not be cached over the last good catalogue") };
+            assert_eq!(e, "Mods holds no item list");
+        }
     }
 
     // ── NameResolver: components are named by uniqueName lookup, never by path ─
