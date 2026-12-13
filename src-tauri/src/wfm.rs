@@ -169,6 +169,11 @@ pub struct Wfm {
     top_cache: Mutex<Option<(Instant, Vec<WfmTopItem>)>>,
     /// Prime-set (name, slug) pairs, fetched once per session.
     prime_sets_cache: Mutex<Option<Vec<(String, String)>>>,
+    /// Shared agent so every request — not just the few call sites that set
+    /// their own `.timeout()` — has a ceiling. A stalled connection on an
+    /// unbounded one would otherwise hang its caller forever, the same way a
+    /// stalled updater download used to (see CHANGELOG v4.9.1).
+    agent: ureq::Agent,
 }
 
 impl Default for Wfm {
@@ -180,6 +185,7 @@ impl Default for Wfm {
             price_cache: Mutex::new(std::collections::HashMap::new()),
             top_cache: Mutex::new(None),
             prime_sets_cache: Mutex::new(None),
+            agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build(),
         }
     }
 }
@@ -223,11 +229,11 @@ impl Wfm {
     fn request(&self, method: &str, path: &str, auth_header: &str) -> ureq::Request {
         let url = format!("{}{}", API_BASE, path);
         let req = match method {
-            "POST" => ureq::post(&url),
-            "PUT" => ureq::put(&url),
-            "PATCH" => ureq::patch(&url),
-            "DELETE" => ureq::delete(&url),
-            _ => ureq::get(&url),
+            "POST" => self.agent.post(&url),
+            "PUT" => self.agent.put(&url),
+            "PATCH" => self.agent.patch(&url),
+            "DELETE" => self.agent.delete(&url),
+            _ => self.agent.get(&url),
         };
         req.set("Authorization", auth_header)
             .set("Content-Type", "application/json")
@@ -346,7 +352,8 @@ impl Wfm {
     /// this instead. `err_ctx` prefixes the failure string each caller wants.
     fn me(&self, access_token: &str, err_ctx: &str) -> Result<serde_json::Value, String> {
         self.wait();
-        ureq::get(&format!("{}/v2/me", API_BASE))
+        self.agent
+            .get(&format!("{}/v2/me", API_BASE))
             .set("Authorization", &format!("Bearer {}", access_token))
             .set("language", "en")
             .set("platform", "pc")
@@ -433,7 +440,8 @@ impl Wfm {
     pub fn login(&self, email: &str, password: &str) -> Result<String, String> {
         let body = serde_json::json!({ "email": email, "password": password });
         self.wait();
-        let resp = ureq::post(&format!("{}/v1/auth/signin", API_BASE))
+        let resp = self.agent
+            .post(&format!("{}/v1/auth/signin", API_BASE))
             .set("Content-Type", "application/json")
             .set("Authorization", "JWT")
             .set("User-Agent", USER_AGENT)
@@ -481,7 +489,8 @@ impl Wfm {
             "refreshToken": refresh_token,
         });
         self.wait();
-        let json: serde_json::Value = ureq::post(&format!("{}/auth/refresh", API_BASE))
+        let json: serde_json::Value = self.agent
+            .post(&format!("{}/auth/refresh", API_BASE))
             .set("Content-Type", "application/json")
             .set("User-Agent", USER_AGENT)
             .send_string(&body.to_string())
@@ -506,7 +515,8 @@ impl Wfm {
         if jwt.is_empty() {
             return None;
         }
-        let resp = ureq::get("https://warframe.market/")
+        let resp = self.agent
+            .get("https://warframe.market/")
             .set("Cookie", &format!("JWT={}", jwt))
             .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -641,7 +651,8 @@ impl Wfm {
     pub fn item_orders(&self, url_name: &str, mod_rank: Option<u32>) -> Result<serde_json::Value, String> {
         let auth = self.auth_opt();
         self.wait();
-        let mut req = ureq::get(&format!("{}/v2/orders/item/{}", API_BASE, url_name))
+        let mut req = self.agent
+            .get(&format!("{}/v2/orders/item/{}", API_BASE, url_name))
             .set("language", "en")
             .set("platform", "pc")
             .set("User-Agent", USER_AGENT);
@@ -694,7 +705,8 @@ impl Wfm {
     pub fn item_statistics(&self, url_name: &str) -> Result<serde_json::Value, String> {
         let auth = self.auth_opt();
         self.wait();
-        let mut req = ureq::get(&format!("{}/v1/items/{}/statistics", API_BASE, url_name))
+        let mut req = self.agent
+            .get(&format!("{}/v1/items/{}/statistics", API_BASE, url_name))
             .set("language", "en")
             .set("platform", "pc")
             .set("User-Agent", USER_AGENT);
@@ -817,7 +829,8 @@ impl Wfm {
     /// (/v1/riven/attributes was removed by WFM).
     pub fn riven_attributes(&self) -> Result<Vec<String>, String> {
         self.auction_wait();
-        let json: serde_json::Value = ureq::get(&format!("{}/v1/auctions/search", API_BASE))
+        let json: serde_json::Value = self.agent
+            .get(&format!("{}/v1/auctions/search", API_BASE))
             .query("type", "riven")
             .set("language", "en")
             .set("platform", "pc")
@@ -1060,7 +1073,8 @@ impl Wfm {
     /// The full warframe.market item list (v2; v1 /items 404s).
     pub fn items(&self) -> Result<Vec<WfmItem>, String> {
         self.wait();
-        let json: serde_json::Value = ureq::get(&format!("{}/v2/items", API_BASE))
+        let json: serde_json::Value = self.agent
+            .get(&format!("{}/v2/items", API_BASE))
             .call()
             .map_err(|e| format!("wfm items: {}", e))?
             .into_json()
@@ -1089,7 +1103,7 @@ impl Wfm {
     pub fn price_for_slug(&self, slug: &str) -> Result<Option<u32>, String> {
         self.wait();
         let url = format!("{}/v1/items/{}/statistics", API_BASE, slug);
-        match ureq::get(&url).call() {
+        match self.agent.get(&url).call() {
             Ok(resp) => {
                 let json: serde_json::Value = resp.into_json().map_err(|e| format!("wfm price parse: {}", e))?;
                 let h48 = json["payload"]["statistics_closed"]["48hours"].as_array();
@@ -1128,7 +1142,8 @@ impl Wfm {
     pub fn stats_7day(&self, slug: &str) -> Option<(u32, f64)> {
         self.wait();
         let url = format!("{}/v1/items/{}/statistics", API_BASE, slug);
-        let json: serde_json::Value = ureq::get(&url)
+        let json: serde_json::Value = self.agent
+            .get(&url)
             .timeout(Duration::from_secs(10))
             .call()
             .ok()?
@@ -1163,7 +1178,8 @@ impl Wfm {
 
     fn fetch_prime_sets(&self) -> Vec<(String, String)> {
         self.wait();
-        let resp = ureq::get(&format!("{}/v2/items", API_BASE))
+        let resp = self.agent
+            .get(&format!("{}/v2/items", API_BASE))
             .set("User-Agent", USER_AGENT)
             .timeout(Duration::from_secs(15))
             .call();
@@ -1436,6 +1452,18 @@ fn original_riven_listing_params(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_agent_has_a_request_timeout() {
+        // A stalled connection on an unbounded ureq free-function call could
+        // hang its caller forever (the same bug class fixed for the updater in
+        // v4.9.1) — every Wfm request must go through an agent with a timeout.
+        let debug = format!("{:?}", Wfm::default().agent);
+        assert!(
+            debug.contains("timeout: Some("),
+            "expected the shared agent to carry a timeout, got: {debug}"
+        );
+    }
 
     #[test]
     fn slug_lowercases_spaces_and_strips_punctuation() {
