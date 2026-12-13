@@ -545,6 +545,7 @@ pub fn run() {
             blueprint_to_result: Mutex::new(HashMap::new()),
             wiki_reward_names: Mutex::new(std::collections::HashSet::new()),
             weapon_dispositions: Mutex::new(initial.weapon_dispositions),
+            extra_names: Mutex::new(Arc::new(HashMap::new())),
             current_quantities: Arc::new(Mutex::new(initial.quantities)),
             unique_quantities: Arc::new(Mutex::new(initial.unique)),
             current_mods: Arc::new(Mutex::new(initial.mods)),

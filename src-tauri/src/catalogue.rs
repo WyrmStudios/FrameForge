@@ -708,6 +708,7 @@ fn apply_catalogue(state: &AppState, result: wfcd::FetchResult) -> Result<usize,
     *state.relic_drops.lock().map_err(|e| e.to_string())? = result.relic_drops;
     *state.relic_rewards.lock().map_err(|e| e.to_string())? = result.relic_rewards;
     *state.blueprint_to_result.lock().map_err(|e| e.to_string())? = result.blueprint_names;
+    *state.extra_names.lock().map_err(|e| e.to_string())? = std::sync::Arc::new(result.extra_names);
     if !result.weapon_dispositions.is_empty() {
         *state.weapon_dispositions.lock().map_err(|e| e.to_string())? = result.weapon_dispositions;
     }

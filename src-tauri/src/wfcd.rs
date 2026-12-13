@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Mutex;
-use std::io::{Cursor, Read};
+use std::io::Cursor;
 use tracing::{info, warn};
 
 use crate::cache::{self, Fetched};
@@ -129,6 +129,13 @@ pub struct FetchResult {
     /// weapon unique_name → omegaAttenuation (riven disposition).
     /// Extracted directly from All.json — no separate ExportWeapons.json fetch needed.
     pub weapon_dispositions: HashMap<String, f32>,
+    /// unique_name → display name for items DE's own Public Export names but
+    /// that the regular item list (`items`) doesn't carry at all — e.g. a
+    /// brand-new item added this patch that WFCD hasn't picked up yet. DE's
+    /// own export updates the moment a patch ships, days ahead of the
+    /// community mirrors, so it is consulted last, purely to fill this gap.
+    #[serde(default)]
+    pub extra_names: HashMap<String, String>,
 }
 
 /// Fetch the complete list of relic reward display names from the Warframe Wiki's
@@ -346,7 +353,7 @@ struct SourceSpec {
     required: bool,
 }
 
-fn source_specs() -> Vec<SourceSpec> {
+fn source_specs(de_index: &[String]) -> Vec<SourceSpec> {
     let mut specs: Vec<SourceSpec> = CATEGORIES
         .iter()
         .map(|name| SourceSpec {
@@ -392,6 +399,17 @@ fn source_specs() -> Vec<SourceSpec> {
         urls: vec![DROP_DATA_URL.to_string()],
         required: false,
     });
+    // One optional source per DE export, never required: an empty `de_index`
+    // (the index itself was unreachable) just leaves each of these with no
+    // URL to try, falling back to whatever copy was stored last time.
+    for export in DE_EXPORTS {
+        let urls = de_index
+            .iter()
+            .filter(|line| line.starts_with(&format!("{export}_en.json!")))
+            .map(|line| format!("{DE_MANIFEST_BASE}{line}"))
+            .collect();
+        specs.push(SourceSpec { name: format!("DE_{export}"), urls, required: false });
+    }
     specs
 }
 
@@ -592,7 +610,9 @@ pub fn fetch_items(prev_etags: Option<&str>, force: bool) -> Result<Fetched<Fetc
     let _guard = FETCH_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let persisted_etags = DiskStore::read_etags();
     let etags = prev_etags.or(persisted_etags.as_deref());
-    let fetched = fetch_items_with(etags, force, &|url, etag| cache::get_conditional(url, etag), &DiskStore)?;
+    let fetched = fetch_items_with(
+        etags, force, &|url, etag| cache::get_conditional(url, etag), &fetch_de_index, &DiskStore,
+    )?;
     if let Fetched::New(_, Some(etags)) = &fetched {
         DiskStore::write_etags(etags);
     }
@@ -604,11 +624,16 @@ fn fetch_items_with(
     prev_etags: Option<&str>,
     force: bool,
     fetch: &FetchFn<'_>,
+    de_index: &(dyn Fn() -> Result<Vec<String>, String> + Sync),
     store: &dyn BodyStore,
 ) -> Result<Fetched<FetchResult>, String> {
     let prev: BTreeMap<String, String> =
         prev_etags.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
-    let specs = source_specs();
+    let de_index = de_index().unwrap_or_else(|e| {
+        warn!("DE Public Export index unavailable: {e}");
+        Vec::new()
+    });
+    let specs = source_specs(&de_index);
 
     let probes = probe_all(&specs, &prev, force, fetch);
     let unchanged = probes.iter().filter(|p| matches!(p, Probe::Unchanged)).count();
@@ -672,11 +697,13 @@ fn fetch_items_with(
     let dict_json = bodies.get("dict_en");
     let ducat_exceptions_json = bodies.get("DucatExceptions");
     let drop_data_json = bodies.get("DropData");
+    let de_exports: Vec<&serde_json::Value> =
+        DE_EXPORTS.iter().filter_map(|e| bodies.get(format!("DE_{e}").as_str())).collect();
 
     info!(raw_items = all_items.len(), "catalogue sources assembled");
     let result = fetch_from_wfcd(
         &all_items, recipes_json, syndicates_json, relics_json, resources_json, dict_json,
-        ducat_exceptions_json, drop_data_json,
+        ducat_exceptions_json, drop_data_json, &de_exports,
     )?;
     info!(
         items = result.items.len(),
@@ -717,6 +744,10 @@ struct NameResolver {
     top_level: HashMap<String, String>,
     /// ExportResources uniqueName → icon file name (last segment of DE's `icon` path).
     icons: HashMap<String, String>,
+    /// DE's own Public Export, consulted last: it updates the moment a patch
+    /// ships, days ahead of the community mirrors above, so it only fills a
+    /// name none of them has yet.
+    de_names: HashMap<String, String>,
 }
 
 impl NameResolver {
@@ -740,12 +771,17 @@ impl NameResolver {
         // for what it crafts, as the game shows it ("Yareli Prime Neuroptics
         // Blueprint").
         if let Some(result) = self.blueprint_result.get(unique) {
-            let crafted = self.by_unique.get(result).or_else(|| self.top_level.get(result));
+            let crafted = self.by_unique.get(result)
+                .or_else(|| self.top_level.get(result))
+                .or_else(|| self.de_names.get(result));
             if let Some(n) = crafted {
                 return Some(if n.ends_with(" Blueprint") { n.clone() } else { format!("{n} Blueprint") });
             }
         }
-        self.relic_names.get(unique).or_else(|| self.top_level.get(unique)).cloned()
+        self.relic_names.get(unique)
+            .or_else(|| self.top_level.get(unique))
+            .or_else(|| self.de_names.get(unique))
+            .cloned()
     }
 }
 
@@ -815,31 +851,75 @@ fn parse_relic_item_names(json: Option<&serde_json::Value>) -> HashMap<String, S
     out
 }
 
-/// Fetch the LZMA-compressed Warframe public export index and return a map of
-/// endpoint filename → full URL (e.g. "ExportRecipes_en.json!HASH" → full URL).
-#[allow(dead_code)]
-fn fetch_export_index() -> Result<Vec<String>, String> {
-    let index_url = "https://origin.warframe.com/PublicExport/index_en.txt.lzma";
-    let resp = ureq::get(index_url)
-        .set("User-Agent", "FrameForge/3.1.0")
-        .call()
-        .map_err(|e| format!("index fetch: {}", e))?;
+/// DE's own Public Export index: one line per export file, each the file's
+/// content-hashed name (e.g. `ExportWarframes_en.json!3C2A…`). Fetched
+/// LZMA-compressed; DE never serves a plain-text copy.
+const DE_INDEX_URL: &str = "https://origin.warframe.com/PublicExport/index_en.txt.lzma";
+const DE_MANIFEST_BASE: &str = "https://content.warframe.com/PublicExport/Manifest/";
+/// Export files worth checking for a name this app doesn't already have.
+/// Deliberately a short list: these are exactly the categories a brand-new
+/// item is likely to land in on patch day, before WFCD has caught up.
+const DE_EXPORTS: [&str; 7] = [
+    "ExportResources",
+    "ExportWarframes",
+    "ExportWeapons",
+    "ExportSentinels",
+    "ExportGear",
+    "ExportFlavour",
+    "ExportUpgrades",
+];
 
-    let mut compressed = Vec::new();
-    resp.into_reader()
-        .read_to_end(&mut compressed)
-        .map_err(|e| format!("index read: {}", e))?;
-
-    // Decompress LZMA1 "alone" format (13-byte header + raw stream)
+/// Decode the index's LZMA1 "alone" format (13-byte header + raw stream) into
+/// its lines, each one `<export file name>!<hash>`.
+fn decode_de_index(compressed: &[u8]) -> Result<Vec<String>, String> {
     let mut decompressed = Vec::new();
-    lzma_rs::lzma_decompress(&mut Cursor::new(&compressed), &mut decompressed)
-        .map_err(|e| format!("lzma decompress: {}", e))?;
-
+    lzma_rs::lzma_decompress(&mut Cursor::new(compressed), &mut decompressed)
+        .map_err(|e| format!("lzma decompress: {e}"))?;
     let text = String::from_utf8_lossy(&decompressed);
-    Ok(text.lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.trim().to_string())
-        .collect())
+    Ok(text.lines().filter(|l| !l.trim().is_empty()).map(|l| l.trim().to_string()).collect())
+}
+
+/// Fetch and decode DE's Public Export index. Never required — an outage or a
+/// decode failure just means the DE_* sources below have no URL to try and
+/// fall back to whatever was stored for them last time.
+fn fetch_de_index() -> Result<Vec<String>, String> {
+    match cache::get_conditional_bytes(DE_INDEX_URL, None)? {
+        Fetched::New(body, _) => decode_de_index(&body),
+        Fetched::NotModified => Ok(Vec::new()),
+    }
+}
+
+/// Every top-level array entry across the given DE Public Export JSON bodies.
+fn de_entries<'a>(exports: &'a [&'a serde_json::Value]) -> impl Iterator<Item = &'a serde_json::Value> {
+    exports.iter()
+        .filter_map(|v| v.as_object())
+        .flat_map(|obj| obj.values())
+        .filter_map(|v| v.as_array())
+        .flatten()
+}
+
+/// DE's own export names, already localized (the `_en` files carry plain
+/// text, not a language key needing a dict lookup like ExportResources does).
+fn parse_de_names(exports: &[&serde_json::Value]) -> HashMap<String, String> {
+    de_entries(exports)
+        .filter_map(|entry| {
+            let unique = entry.get("uniqueName")?.as_str()?;
+            let name = strip_tags(entry.get("name")?.as_str()?);
+            (!name.is_empty()).then(|| (unique.to_string(), name.to_string()))
+        })
+        .collect()
+}
+
+/// DE's own blueprint → crafted-result mapping, for the same gap-filling
+/// reason as `parse_de_names`.
+fn parse_de_blueprint_results(exports: &[&serde_json::Value]) -> HashMap<String, String> {
+    de_entries(exports)
+        .filter_map(|entry| {
+            let bp = entry.get("uniqueName")?.as_str()?;
+            let result = entry.get("resultType")?.as_str()?;
+            Some((bp.to_string(), result.to_string()))
+        })
+        .collect()
 }
 
 /// One entry from the recipe data: the blueprint consumed + raw ingredients + result count.
@@ -1483,6 +1563,7 @@ fn fetch_from_wfcd(
     dict_json: Option<&serde_json::Value>,
     ducat_exceptions_json: Option<&serde_json::Value>,
     drop_data_json: Option<&serde_json::Value>,
+    de_exports: &[&serde_json::Value],
 ) -> Result<FetchResult, String> {
     let mut items: Vec<WfcdItem> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
@@ -1513,7 +1594,13 @@ fn fetch_from_wfcd(
         relic_names: parse_relic_item_names(relics_json),
         top_level: HashMap::new(),
         icons: parse_icon_db(resources_json),
+        de_names: parse_de_names(de_exports),
     };
+    // DE's own blueprint-result data only fills a gap ExportRecipes left —
+    // ExportRecipes is the authoritative source and always wins.
+    for (bp, result) in parse_de_blueprint_results(de_exports) {
+        resolver.blueprint_result.entry(bp).or_insert(result);
+    }
     for (_, arr) in &all_files {
         for item in arr.iter() {
             if let Some(u) = item.get("uniqueName").and_then(|v| v.as_str()) {
@@ -2171,7 +2258,18 @@ fn fetch_from_wfcd(
         .filter_map(|i| i.omega_attenuation.map(|d| (i.unique_name.clone(), d)))
         .collect();
 
-    Ok(FetchResult { items, recipes, relic_drops, drop_locations, relic_rewards, blueprint_names, wiki_reward_names, syndicate_catalog, weapon_dispositions })
+    // Everything DE's data names that isn't already a catalogued item — the
+    // actual fallback this whole pipeline exists for.
+    let listed: HashSet<&str> = items.iter().map(|i| i.unique_name.as_str()).collect();
+    let extra_names: HashMap<String, String> = resolver
+        .by_unique.keys()
+        .chain(resolver.de_names.keys())
+        .chain(resolver.blueprint_result.keys())
+        .filter(|u| !listed.contains(u.as_str()))
+        .filter_map(|u| Some((u.clone(), resolver.resolve(u)?)))
+        .collect();
+
+    Ok(FetchResult { items, recipes, relic_drops, drop_locations, relic_rewards, blueprint_names, wiki_reward_names, syndicate_catalog, weapon_dispositions, extra_names })
 }
 
 pub fn fallback_items() -> Vec<WfcdItem> {
@@ -2358,10 +2456,114 @@ mod tests {
                     Ok(Fetched::New("[1]".to_string(), Some("tag".into())))
                 }
             };
-            let out = fetch_items_with(None, false, &fetch, &store);
+            let out = fetch_items_with(None, false, &fetch, &|| Ok(Vec::new()), &store);
             let Err(e) = out else { panic!("{hollow} must not be cached over the last good catalogue") };
             assert_eq!(e, "Mods holds no item list");
         }
+    }
+
+    // ── DE Public Export: a last-resort name source for brand-new items ───────
+
+    #[test]
+    fn the_public_export_index_decodes_to_hashed_file_names() {
+        let mut compressed = Vec::new();
+        lzma_rs::lzma_compress(
+            &mut Cursor::new(b"ExportWarframes_en.json!ABC123\nExportWeapons_en.json!DEF456\n".as_slice()),
+            &mut compressed,
+        )
+        .expect("compress");
+
+        let lines = decode_de_index(&compressed).expect("decode");
+
+        assert_eq!(lines, vec!["ExportWarframes_en.json!ABC123", "ExportWeapons_en.json!DEF456"]);
+    }
+
+    #[test]
+    fn source_specs_builds_de_manifest_urls_from_the_index() {
+        let index = vec![
+            "ExportResources_en.json!HASH1".to_string(),
+            // A line for an export this app doesn't ask for must not leak in.
+            "ExportSomethingElse_en.json!HASHX".to_string(),
+        ];
+
+        let specs = source_specs(&index);
+
+        let resources = specs.iter().find(|s| s.name == "DE_ExportResources").expect("DE source present");
+        assert_eq!(resources.urls, vec![format!("{DE_MANIFEST_BASE}ExportResources_en.json!HASH1")]);
+        let weapons = specs.iter().find(|s| s.name == "DE_ExportWeapons").expect("DE source present");
+        assert!(weapons.urls.is_empty(), "no index line matched ExportWeapons, so there is no URL to try");
+    }
+
+    #[test]
+    fn an_unreachable_index_leaves_de_sources_to_their_stored_copies() {
+        // No index line → no URL → the source probes as failed without ever
+        // touching the network, same as any other source that goes dark.
+        let specs = source_specs(&[]);
+        let spec = specs.iter().find(|s| s.name == "DE_ExportResources").expect("DE source present");
+        assert!(spec.urls.is_empty());
+
+        let store = MemStore::with("DE_ExportResources", r#"{"ExportResources":[]}"#);
+        let probe = probe_source(spec, None, false, &never);
+        assert!(matches!(probe, Probe::Failed(_)));
+        let resolved = resolve_source(spec, None, probe, &never, &store);
+        assert!(resolved.json.is_some(), "a DE source with nothing to fetch still falls back to its stored copy");
+    }
+
+    #[test]
+    fn parse_de_names_strips_tags_and_skips_blanks() {
+        let export = serde_json::json!({
+            "ExportGear": [
+                { "uniqueName": "/Lotus/A", "name": "<SHARD_RED_SIMPLE>Red Shard" },
+                { "uniqueName": "/Lotus/B", "name": "" },
+                { "uniqueName": "/Lotus/C" }
+            ]
+        });
+
+        let names = parse_de_names(&[&export]);
+
+        assert_eq!(names.get("/Lotus/A").map(String::as_str), Some("Red Shard"));
+        assert!(!names.contains_key("/Lotus/B"));
+        assert!(!names.contains_key("/Lotus/C"));
+    }
+
+    #[test]
+    fn de_names_are_a_last_resort_behind_every_other_table() {
+        let mut r = resolver_fixture();
+        // Already known elsewhere — the other table must win.
+        r.de_names.insert("/Lotus/Weapons/Corvas/Corvas".into(), "DE Wrong Name".into());
+        assert_eq!(r.resolve("/Lotus/Weapons/Corvas/Corvas").as_deref(), Some("Corvas"));
+
+        // Known nowhere else — this is the actual gap DE's export exists to fill.
+        r.de_names.insert("/Lotus/Types/Gameplay/Something/New".into(), "Brand New Item".into());
+        assert_eq!(r.resolve("/Lotus/Types/Gameplay/Something/New").as_deref(), Some("Brand New Item"));
+    }
+
+    #[test]
+    fn items_the_mirrors_lack_are_named_from_des_own_export() {
+        const MEDALLION: &str = "/Lotus/Types/Gameplay/TauHighMoon/Pickups/HMSyndicateMedallionA";
+        let filler = serde_json::json!({ "name": "Ferrite", "uniqueName": "/Lotus/Types/Items/MiscItems/Ferrite", "category": "Resources" });
+        let de_export = serde_json::json!({
+            "ExportGear": [{ "uniqueName": MEDALLION, "name": "Coleoptera Lashalus" }]
+        });
+
+        let out = fetch_from_wfcd(&[&filler], None, None, None, None, None, None, None, &[&de_export])
+            .expect("fixture builds");
+
+        assert_eq!(out.extra_names.get(MEDALLION).map(String::as_str), Some("Coleoptera Lashalus"));
+    }
+
+    #[test]
+    fn extra_names_excludes_items_already_in_the_catalogue() {
+        // DE's own export is a fallback, not a second source of truth — an item
+        // that WFCD already lists must not also show up in extra_names.
+        const BRATON: &str = "/Lotus/Weapons/Tenno/Rifle/Braton";
+        let braton = serde_json::json!({ "name": "Braton", "uniqueName": BRATON, "category": "Primary" });
+        let de_export = serde_json::json!({ "ExportWeapons": [{ "uniqueName": BRATON, "name": "Braton" }] });
+
+        let out = fetch_from_wfcd(&[&braton], None, None, None, None, None, None, None, &[&de_export])
+            .expect("fixture builds");
+
+        assert!(!out.extra_names.contains_key(BRATON));
     }
 
     // ── NameResolver: components are named by uniqueName lookup, never by path ─
@@ -2399,6 +2601,7 @@ mod tests {
             relic_names: parse_relic_item_names(Some(&relics)),
             top_level: HashMap::new(),
             icons: parse_icon_db(Some(&resources)),
+            de_names: HashMap::new(),
         };
         r.top_level.insert("/Lotus/Weapons/Corvas/Corvas".into(), "Corvas".into());
         r
@@ -2594,7 +2797,7 @@ mod tests {
         // Real WFCD Relics.json shape (trimmed) for "Axi A1 Intact".
         let item: serde_json::Value = serde_json::from_str(r#"{"uniqueName":"/Lotus/Types/Game/Projections/T4VoidProjectionEBronze","name":"Axi A1 Intact","type":"Relic","imageName":"RelicAxiD.png","category":"Relics","tradable":true,"rewards":[{"chance":11,"item":{"name":"Akstiletto Prime Barrel","uniqueName":"/Lotus/Types/Recipes/Weapons/WeaponParts/AkstilettoPrimeBarrel"},"rarity":"Uncommon"}],"vaulted":true,"masterable":false}"#).unwrap();
         let all_items: Vec<&serde_json::Value> = vec![&item];
-        let result = fetch_from_wfcd(&all_items, None, None, None, None, None, None, None).expect("fetch_from_wfcd should succeed");
+        let result = fetch_from_wfcd(&all_items, None, None, None, None, None, None, None, &[]).expect("fetch_from_wfcd should succeed");
         let found = result.items.iter()
             .find(|i| i.unique_name == "/Lotus/Types/Game/Projections/T4VoidProjectionEBronze")
             .expect("relic item should be in result.items");
@@ -2620,7 +2823,7 @@ mod tests {
         });
         let cell = serde_json::json!({ "name": "Orokin Cell", "uniqueName": CELL, "category": "Resources",
             "drops": [{ "location": "Saturn/Titan (Survival), Rotation C", "chance": 12.5 }] });
-        let out = fetch_from_wfcd(&[&braton, &cell], None, None, None, None, None, None, None).expect("fixture builds");
+        let out = fetch_from_wfcd(&[&braton, &cell], None, None, None, None, None, None, None, &[]).expect("fixture builds");
 
         assert_eq!(out.relic_drops.get(BARREL).map(Vec::as_slice), Some(&[AXI.to_string()][..]));
         let at = |unique: &str| out.drop_locations.get(unique).map(|v| v.iter().map(|d| (d.location.as_str(), d.chance)).collect::<Vec<_>>());
@@ -2659,7 +2862,7 @@ mod tests {
             "/Lotus/Language/Menu/CraftingComponent_FrostChassisName": "Frost Chassis",
             "/Lotus/Language/Menu/CraftingComponent_DemolitionArchwingChassisName": "Elytron Harness",
         });
-        let out = fetch_from_wfcd(&[&frost, &elytron, &astilla], Some(&export), None, None, Some(&resources), Some(&dict), None, None).expect("fixture builds");
+        let out = fetch_from_wfcd(&[&frost, &elytron, &astilla], Some(&export), None, None, Some(&resources), Some(&dict), None, None, &[]).expect("fixture builds");
 
         let names = |result: &str| -> Vec<(String, String)> {
             out.recipes[result].iter().flat_map(|part| std::iter::once((part.unique_name.clone(), part.name.clone()))
