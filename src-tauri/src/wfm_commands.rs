@@ -509,12 +509,13 @@ pub(crate) fn wfm_switch_riven_type(
     buyout_price: Option<u32>,
     visible: bool,
 ) -> Result<serde_json::Value, String> {
-    let json = state.wfm.switch_riven_type(&auction_id, new_is_direct_sell, starting_price, buyout_price, visible)?;
-    // The old listing is now closed; drop its id and record the replacement.
+    let (json, rejected) = state.wfm.switch_riven_type(&auction_id, new_is_direct_sell, starting_price, buyout_price, visible)?;
+    // The old listing is now closed (whether or not WFM accepted the new
+    // type); drop its id and record the replacement that stands in for it.
     state.auction_ids.lock().unwrap_or_else(|e| e.into_inner()).retain(|id| id != &auction_id);
     save_auction_ids(&state);
     record_new_auction_id(&state, &json);
-    Ok(json)
+    rejected.map_or(Ok(json), Err)
 }
 
 /// Delete a riven auction via the /close endpoint.

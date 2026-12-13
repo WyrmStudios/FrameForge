@@ -895,8 +895,11 @@ impl Wfm {
 
     /// Switch an auction between Auction and Direct Sale by close-and-recreate
     /// (WFM's update endpoint won't change is_direct_sell). Fetches the full
-    /// entry first so attributes and polarity carry over. Returns the new
-    /// auction JSON; the caller already holds the now-closed id it passed in.
+    /// entry first so attributes and polarity carry over. Returns the auction
+    /// that now stands in for `auction_id`. When WFM rejected the new type,
+    /// that is the original listing put back, together with the rejection
+    /// reason — the old auction is closed before the new one is attempted, so
+    /// a straight `?` on the create would otherwise leave the riven unlisted.
     pub fn switch_riven_type(
         &self,
         auction_id: &str,
@@ -904,7 +907,7 @@ impl Wfm {
         starting_price: u32,
         buyout_price: Option<u32>,
         visible: bool,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<(serde_json::Value, Option<String>), String> {
         let auth = self.v1_auth()?;
 
         // Fetch the full detail so every field (attributes, polarity, ...) carries over.
@@ -935,22 +938,36 @@ impl Wfm {
         self.call("PUT", &format!("/v1/auctions/entry/{}/close", auction_id), &auth)
             .map_err(auction_error("Delete auction"))?;
 
-        // Create the replacement with the chosen type.
-        let mut payload = serde_json::json!({
-            "item":               item_payload,
-            "starting_price":     starting_price,
-            "minimal_reputation": minimal_reputation,
-            "note":               note,
-            "visible":            visible,
-            "is_direct_sell":     new_is_direct_sell,
-        });
-        payload["buyout_price"] = serde_json::json!(buyout_price);
+        let create = |starting_price: u32, buyout_price: Option<u32>, visible: bool, is_direct_sell: bool| -> Result<serde_json::Value, String> {
+            let mut payload = serde_json::json!({
+                "item":               item_payload,
+                "starting_price":     starting_price,
+                "minimal_reputation": minimal_reputation,
+                "note":               note,
+                "visible":            visible,
+                "is_direct_sell":     is_direct_sell,
+            });
+            payload["buyout_price"] = serde_json::json!(buyout_price);
+            self.auction_wait();
+            self.send_json("POST", "/v1/auctions/create", &auth, payload)
+                .map_err(auction_error("Create riven auction"))?
+                .into_json()
+                .map_err(|e| format!("Parse auction response: {}", e))
+        };
 
-        self.auction_wait();
-        let resp = self
-            .send_json("POST", "/v1/auctions/create", &auth, payload)
-            .map_err(auction_error("Create riven auction"))?;
-        resp.into_json().map_err(|e| format!("Parse auction response: {}", e))
+        // Create the replacement with the chosen type.
+        let rejected = match create(starting_price, buyout_price, visible, new_is_direct_sell) {
+            Ok(json) => return Ok((json, None)),
+            Err(e) => e,
+        };
+        // The old listing is already closed. Put it back as it was, so a
+        // rejected switch does not leave the riven unlisted.
+        let (orig_starting, orig_buyout, orig_visible, orig_direct_sell) =
+            original_riven_listing_params(auction, starting_price, visible, new_is_direct_sell);
+        match create(orig_starting, orig_buyout, orig_visible, orig_direct_sell) {
+            Ok(json) => Ok((json, Some(format!("{rejected}. The listing was put back unchanged.")))),
+            Err(e) => Err(format!("{rejected}. The old listing is closed and could not be put back: {e}")),
+        }
     }
 
     /// Close (delete) a riven auction.
@@ -1393,6 +1410,25 @@ fn auction_error(action: &'static str) -> impl Fn(String) -> String {
     move |e| format!("{}: {}", action, e)
 }
 
+/// The params to recreate `auction` exactly as it was, for when WFM rejects
+/// a riven type switch after the original has already been closed. Reads
+/// from the fetched auction JSON; a missing/wrong-typed field falls back to
+/// the value the caller was about to switch to (the closest we can get back
+/// to "unchanged" without that field).
+fn original_riven_listing_params(
+    auction: &serde_json::Value,
+    starting_price: u32,
+    visible: bool,
+    new_is_direct_sell: bool,
+) -> (u32, Option<u32>, bool, bool) {
+    let starting = auction["starting_price"].as_u64().unwrap_or(starting_price as u64) as u32;
+    let buyout = auction["buyout_price"].as_u64().map(|v| v as u32);
+    let visible = auction["visible"].as_bool().unwrap_or(visible);
+    // The type being switched away from is the type the original listing had.
+    let direct_sell = auction["is_direct_sell"].as_bool().unwrap_or(!new_is_direct_sell);
+    (starting, buyout, visible, direct_sell)
+}
+
 // ==============================================================================
 // Tests — the pure core, no network
 // ==============================================================================
@@ -1443,6 +1479,42 @@ mod tests {
         // Too few points to trim → plain median.
         assert_eq!(trimmed_median_from_stats(&[bucket(5.0), bucket(7.0)]), Some(6));
         assert_eq!(trimmed_median_from_stats(&[]), None);
+    }
+
+    #[test]
+    fn original_listing_params_read_back_what_was_there() {
+        let auction = serde_json::json!({
+            "starting_price": 40, "buyout_price": 90, "visible": false, "is_direct_sell": false,
+        });
+        // Switching away from Auction (is_direct_sell false) to Direct Sale (true).
+        assert_eq!(
+            original_riven_listing_params(&auction, 999, true, true),
+            (40, Some(90), false, false),
+        );
+    }
+
+    #[test]
+    fn original_listing_params_fall_back_when_fields_are_missing() {
+        // A buyout-less auction has no "buyout_price" key at all.
+        let auction = serde_json::json!({ "starting_price": 40, "visible": true });
+        let (starting, buyout, visible, direct_sell) =
+            original_riven_listing_params(&auction, 999, false, true);
+        assert_eq!((starting, buyout, visible), (40, None, true));
+        // No "is_direct_sell" to read back — falls back to the opposite of
+        // the type that was being switched to (the type that was asked for
+        // was by definition not what the listing already was).
+        assert!(!direct_sell);
+    }
+
+    #[test]
+    fn original_listing_params_fall_back_on_wrong_types() {
+        let auction = serde_json::json!({
+            "starting_price": "not a number", "visible": "not a bool", "is_direct_sell": "nope",
+        });
+        assert_eq!(
+            original_riven_listing_params(&auction, 123, true, false),
+            (123, None, true, true),
+        );
     }
 
     #[test]
