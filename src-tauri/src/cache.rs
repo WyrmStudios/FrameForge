@@ -276,6 +276,18 @@ const MAX_BODY_BYTES: u64 = 256 * 1024 * 1024;
 
 /// GET `url`, asking the server to skip the body when `etag` still matches.
 pub fn get_conditional(url: &str, etag: Option<&str>) -> Result<Fetched<String>, String> {
+    match get_conditional_bytes(url, etag)? {
+        Fetched::NotModified => Ok(Fetched::NotModified),
+        Fetched::New(body, etag) => {
+            let body = String::from_utf8(body).map_err(|e| e.to_string())?;
+            Ok(Fetched::New(body, etag))
+        }
+    }
+}
+
+/// Same as [`get_conditional`] but for bodies that aren't UTF-8 text (e.g. the
+/// LZMA-compressed DE Public Export index).
+pub fn get_conditional_bytes(url: &str, etag: Option<&str>) -> Result<Fetched<Vec<u8>>, String> {
     let mut req = ureq::get(url)
         .set(
             "User-Agent",
@@ -315,7 +327,6 @@ pub fn get_conditional(url: &str, etag: Option<&str>) -> Result<Fetched<String>,
                     "{url}: response body exceeds {MAX_BODY_BYTES} bytes"
                 ));
             }
-            let body = String::from_utf8(body).map_err(|e| e.to_string())?;
             Ok(Fetched::New(body, etag))
         }
         Err(ureq::Error::Status(304, _)) => Ok(Fetched::NotModified),
