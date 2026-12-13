@@ -42,6 +42,7 @@ export const TAURI_EVENTS = {
   OVERLAY_OUTLINE: "overlay-outline",
   ARBITRATION_RUN_ENDED: "arbitration-run-ended",
   ARBITRATION_RUNS_CHANGED: "arbitration-runs-changed",
+  UPDATE_PROGRESS: "update-progress",
 } as const;
 
 // Feature 3 — api.warframe.com/api/inventory.php

@@ -227,6 +227,8 @@ export default function App() {
   const [overlayLogCopied, setOverlayLogCopied] = useState(false);
   const [pendingUpdate, setPendingUpdate] = useState<string | null>(null);
   const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<{ downloaded: number; total: number | null } | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
   const [wfmLoggedIn, setWfmLoggedIn] = useState(false);
   const wfmLoggedInRef = useRef(false);
   const [inventoryFilters, setInventoryFilters] = useState<InventoryFilters>(INVENTORY_FILTERS_DEFAULT);
@@ -421,6 +423,14 @@ export default function App() {
         setBlobStage("done");
         blobDoneTimerRef.current = setTimeout(() => setBlobStage(null), 4000);
       }
+    });
+    return () => { unlisten.then(fn => fn()); };
+  }, []);
+
+  // ── Update download progress ──────────────────────────────────────────────
+  useEffect(() => {
+    const unlisten = listen<{ downloaded: number; total: number | null }>(TAURI_EVENTS.UPDATE_PROGRESS, e => {
+      setUpdateProgress(e.payload);
     });
     return () => { unlisten.then(fn => fn()); };
   }, []);
@@ -706,13 +716,21 @@ export default function App() {
           playerName={playerName}
           pendingUpdate={pendingUpdate}
           updateInstalling={updateInstalling}
+          updateProgress={updateProgress}
+          updateError={updateError}
           inventoryLoaded={blobStage === "done"}
           onInstallUpdate={() => {
             if (updateInstalling) return;
+            setUpdateError(null);
+            setUpdateProgress(null);
             setUpdateInstalling(true);
-            invoke("install_update", { beta: betaUpdatesEnabled }).catch(() => setUpdateInstalling(false));
+            invoke("install_update", { beta: betaUpdatesEnabled }).catch(err => {
+              setUpdateInstalling(false);
+              setUpdateProgress(null);
+              setUpdateError(typeof err === "string" ? err : "Update failed — please try again.");
+            });
           }}
-          onDismissUpdate={() => setPendingUpdate(null)}
+          onDismissUpdate={() => { setPendingUpdate(null); setUpdateError(null); setUpdateProgress(null); }}
         />
         <div className="ml-auto flex items-center gap-1.5">
           {/* ── Connection status chips ── */}

@@ -61,9 +61,17 @@ struct OwnedRelic {
     unique_name: String,
     name: String,
     count: u32,
-    /// A table that repeats an item has its chances summed. Every value is
+    /// Keyed by item and the copies one drop gives ("2X Forma Blueprint" is
+    /// 2). A table that repeats a key has its chances summed. Every value is
     /// None when the table sums to nothing or misses a chance.
-    rewards: HashMap<String, Option<f64>>,
+    rewards: HashMap<(String, u32), Option<f64>>,
+}
+
+impl OwnedRelic {
+    /// Copies and chance of each way this relic drops `path`.
+    fn drops<'a>(&'a self, path: &'a str) -> impl Iterator<Item = (u32, Option<f64>)> + 'a {
+        self.rewards.iter().filter(move |((p, _), _)| p == path).map(|((_, copies), chance)| (*copies, *chance))
+    }
 }
 
 #[derive(Default)]
@@ -109,10 +117,11 @@ impl Relics {
             .filter_map(|(unique_name, &count)| {
                 let table = tables.get(unique_name)?;
                 let total = table.iter().map(|r| r.chance).sum::<Option<f64>>().filter(|&total| total > 0.0);
-                let mut rewards: HashMap<String, Option<f64>> = HashMap::new();
+                let mut rewards: HashMap<(String, u32), Option<f64>> = HashMap::new();
                 for reward in table.iter().filter(|r| !r.unique_name.is_empty()) {
                     let chance = total.and_then(|total| reward.chance.map(|c| c / total));
-                    let seen = rewards.entry(reward.unique_name.clone()).or_insert(Some(0.0));
+                    let copies = crate::wfcd::split_reward_count(&reward.name).0;
+                    let seen = rewards.entry((reward.unique_name.clone(), copies)).or_insert(Some(0.0));
                     *seen = seen.zip(chance).map(|(a, b)| a + b);
                 }
                 let name = names.get(unique_name).cloned()
@@ -133,7 +142,8 @@ impl Relics {
             .filter(|r| self.is_part(&r.unique_name))
             .map(|r| {
                 let mut relics: Vec<RelicStock> = self.owned.iter()
-                    .filter_map(|o| o.rewards.get(&r.unique_name).map(|&chance| RelicStock { unique_name: o.unique_name.clone(), name: o.name.clone(), count: o.count, chance }))
+                    .filter(|o| o.drops(&r.unique_name).next().is_some())
+                    .map(|o| RelicStock { unique_name: o.unique_name.clone(), name: o.name.clone(), count: o.count, chance: o.drops(&r.unique_name).map(|(_, chance)| chance).sum() })
                     .collect();
                 relics.sort_by(|a, b| b.chance.partial_cmp(&a.chance).unwrap_or(std::cmp::Ordering::Equal).then_with(|| a.name.cmp(&b.name)));
                 let dropped_by = self.dropped_by.get(&r.unique_name).map(|set| set.iter().cloned().collect()).unwrap_or_default();
@@ -142,8 +152,12 @@ impl Relics {
             .collect();
         if parts.is_empty() { return None; }
         let missing: Vec<String> = parts.iter().filter(|p| p.relics.is_empty()).map(|p| p.name.clone()).collect();
+        // The most copies the owned relics could give: one drop can be several.
+        let reach = |p: &RelicPart| self.owned.iter()
+            .map(|o| o.count.saturating_mul(o.drops(&p.unique_name).map(|(copies, _)| copies).max().unwrap_or(0)))
+            .fold(0u32, u32::saturating_add);
         let short: Vec<String> = parts.iter()
-            .filter(|p| !p.relics.is_empty() && p.relics.iter().map(|r| r.count).sum::<u32>() < p.short)
+            .filter(|p| !p.relics.is_empty() && reach(p) < p.short)
             .map(|p| p.name.clone())
             .collect();
         let coverage = if !missing.is_empty() || !short.is_empty() {
@@ -177,19 +191,19 @@ impl Relics {
         let mut next = vec![0.0; states];
         dist[0] = 1.0;
         for relic in &self.owned {
-            let drops: Vec<(usize, f64)> = parts.iter().enumerate()
-                .filter_map(|(i, p)| relic.rewards.get(&p.unique_name).map(|chance| chance.map(|c| (i, c))))
+            let drops: Vec<(usize, usize, f64)> = parts.iter().enumerate()
+                .flat_map(|(i, p)| relic.drops(&p.unique_name).map(move |(copies, chance)| chance.map(|c| (i, copies as usize, c))))
                 .collect::<Option<_>>()?;
             if drops.is_empty() { continue; }
-            let stay = (1.0 - drops.iter().map(|(_, c)| c).sum::<f64>()).max(0.0);
+            let stay = (1.0 - drops.iter().map(|(_, _, c)| c).sum::<f64>()).max(0.0);
             for _ in 0..relic.count {
                 next.fill(0.0);
                 for (state, &mass) in dist.iter().enumerate().filter(|(_, &mass)| mass > 0.0) {
                     next[state] += mass * stay;
-                    for &(i, chance) in &drops {
-                        let have = (state / strides[i]) % (parts[i].short as usize + 1);
-                        let to = if have < parts[i].short as usize { state + strides[i] } else { state };
-                        next[to] += mass * chance;
+                    for &(i, copies, chance) in &drops {
+                        let short = parts[i].short as usize;
+                        let have = (state / strides[i]) % (short + 1);
+                        next[state + strides[i] * copies.min(short - have)] += mass * chance;
                     }
                 }
                 std::mem::swap(&mut dist, &mut next);
@@ -255,11 +269,11 @@ mod tests {
             };
             let mut total = 0.0;
             let mut dropped = 0.0;
-            for (item, chance) in &roll.rewards {
+            for ((item, copies), chance) in &roll.rewards {
                 let chance = chance.expect("test tables carry chances");
                 dropped += chance;
                 match needed.iter().position(|(p, _)| p == item) {
-                    Some(i) => { have[i] += 1; total += walk(rest, have, needed, mass * chance); have[i] -= 1; }
+                    Some(i) => { have[i] += copies; total += walk(rest, have, needed, mass * chance); have[i] -= copies; }
                     None => total += walk(rest, have, needed, mass * chance),
                 }
             }
@@ -273,6 +287,19 @@ mod tests {
             Coverage::Complete { probability } => probability,
             other => panic!("expected a probability, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_drop_of_two_copies_covers_a_need_of_two() {
+        let mut tables = tables(&[(LITH_INTACT, &[(BARREL, 25.0), (BARREL, 10.0), (FILLER, 65.0)])]);
+        tables.get_mut(LITH_INTACT).expect("just built")[0].name = "2X Barrel".into();
+        for (owned, need) in [(1, 2), (2, 3), (3, 4)] {
+            let relics = Relics::new(&stock(&[(LITH_INTACT, owned)]), &tables, &names());
+            let (dp, brute) = (probability(&relics, &[(BARREL, need)]), exhaustive(&relics, &[(BARREL, need)]));
+            assert!((dp - brute).abs() < 1e-12, "{need} from {owned}: dp {dp} vs exhaustive {brute}");
+        }
+        let relics = Relics::new(&stock(&[(LITH_INTACT, 1)]), &tables, &names());
+        assert!((probability(&relics, &[(BARREL, 2)]) - 0.25).abs() < 1e-12, "only the double drop gives two");
     }
 
     #[test]

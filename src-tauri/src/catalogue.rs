@@ -675,7 +675,7 @@ fn apply_catalogue(state: &AppState, result: wfcd::FetchResult) -> Result<usize,
     }
     let deduped = dedup_known_aliases(patched_items);
 
-    // Write mod_max_rank into inventory_state_cache.json for every mod/arcane so it is
+    // Write names and level caps into inventory_state_cache.json so they are
     // available at startup without requiring wfcd_items to be loaded first.
     let _ = persist_inventory_state_cache(&state.inventory_state_cache_path, |inv| {
         for item in deduped.iter().filter(|i| i.fusion_limit.is_some() || i.max_level_cap.is_some() || {
@@ -686,7 +686,6 @@ fn apply_catalogue(state: &AppState, result: wfcd::FetchResult) -> Result<usize,
             let entry = inv.items.entry(item.unique_name.clone())
                 .or_insert_with(|| CachedItem { unique_name: item.unique_name.clone(), ..Default::default() });
             if entry.name.is_empty() { entry.name = item.name.clone(); }
-            if item.fusion_limit.is_some() { entry.mod_max_rank = item.fusion_limit; }
             // Effective level cap: use WFCD's explicit value when present (e.g. 40 for
             // Necramechs/Paracesis), otherwise fall back to the standard rank-30 cap for
             // all levelable categories. Non-levelable items get no entry.
@@ -709,6 +708,7 @@ fn apply_catalogue(state: &AppState, result: wfcd::FetchResult) -> Result<usize,
     *state.relic_drops.lock().map_err(|e| e.to_string())? = result.relic_drops;
     *state.relic_rewards.lock().map_err(|e| e.to_string())? = result.relic_rewards;
     *state.blueprint_to_result.lock().map_err(|e| e.to_string())? = result.blueprint_names;
+    *state.extra_names.lock().map_err(|e| e.to_string())? = std::sync::Arc::new(result.extra_names);
     if !result.weapon_dispositions.is_empty() {
         *state.weapon_dispositions.lock().map_err(|e| e.to_string())? = result.weapon_dispositions;
     }

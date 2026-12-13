@@ -50,3 +50,5 @@ pub const WFM_TOP_UPDATED: &str = "wfm-top-updated";
 
 pub const MASTERY_UPDATE: &str = "mastery-update";
 pub const MASTERY_OBSERVED: &str = "mastery-observed";
+
+pub const UPDATE_PROGRESS: &str = "update-progress";

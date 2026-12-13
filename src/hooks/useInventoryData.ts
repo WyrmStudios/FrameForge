@@ -4,6 +4,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import { COMPANION_API_SUSPENDED } from "../constants/tauri";
 import { TAURI_COMMANDS, TAURI_EVENTS } from "../constants/tauri";
+import { keepIfSame } from "../lib/keepIfSame";
 import type { CatalogItem, CraftingJob, QuantityMap } from "../types/items";
 import type { ModCopy } from "../types/inventory";
 import type { ChangeLogEntry, InventoryUpdate, ResolvedCompanion } from "../types/inventory";
@@ -501,7 +502,7 @@ export function useInventoryData(companionApiEnabled: boolean): UseInventoryData
         for (const k of nextKeys) { if (next[k] !== prev[k]) return next; }
         return prev;
       });
-      if (p.crafting) setCrafting(p.crafting);
+      if (p.crafting) setCrafting(prev => keepIfSame(prev, p.crafting));
       if (p.mastery_rank != null) setMasteryRank(p.mastery_rank);
       if (p.player_name) setPlayerName(p.player_name);
       if (p.mastery_data && Object.keys(p.mastery_data).length > 0)
@@ -518,7 +519,7 @@ export function useInventoryData(companionApiEnabled: boolean): UseInventoryData
         });
       }
       if (p.mods && Object.keys(p.mods).length > 0) {
-        setScannerMods(p.mods);
+        setScannerMods(prev => keepIfSame(prev, p.mods!));
       }
       if (p.socketed_shards) {
         const SHARD_COLORS: { prefix: string; type: string; colorHex: string; tauHex: string }[] = [
@@ -548,17 +549,17 @@ export function useInventoryData(companionApiEnabled: boolean): UseInventoryData
           });
         }
         if (p.is_full_pass) {
-          setArchonShards(parsed);
+          setArchonShards(prev => keepIfSame(prev, parsed));
         } else if (Object.keys(parsed).length > 0) {
-          setArchonShards(prev => ({ ...prev, ...parsed }));
+          setArchonShards(prev => keepIfSame(prev, { ...prev, ...parsed }));
         }
       }
-      if (p.companions) setCompanions(p.companions);
+      if (p.companions) setCompanions(prev => keepIfSame(prev, p.companions!));
       if (p.forma_counts) {
         if (p.is_full_pass) {
-          setFormaData(p.forma_counts);
+          setFormaData(prev => keepIfSame(prev, p.forma_counts!));
         } else if (Object.keys(p.forma_counts).length > 0) {
-          setFormaData(prev => ({ ...prev, ...p.forma_counts }));
+          setFormaData(prev => keepIfSame(prev, { ...prev, ...p.forma_counts! }));
         }
       }
       if (p.changes.length > 0) {

@@ -4,6 +4,7 @@ import ItemImg from "../ItemImg";
 import { TAURI_COMMANDS } from "../constants/tauri";
 import type { WfmItemInfo, WfmItemOrders, WfmPublicOrder, WfmStatPoint } from "../types/market";
 import type { WfmCreateOrderArgs } from "../types/tauri";
+import { invokeWfm } from "../lib/wfm";
 
 // ── Tailwind class constants (formerly ItemMarketPopup.css) ───────────────────
 
@@ -99,19 +100,6 @@ const IMP_CREATE_ERROR = "text-11 text-danger";
 const IMP_CREATE_SUCCESS = "text-12 font-semibold text-success";
 const IMP_LOGIN_HINT =
   "px-3.5 py-2.5 text-11 text-muted text-center border-t border-t-border/50 bg-black/12";
-
-async function invokeWfm<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  try {
-    return await invoke<T>(command, args);
-  } catch (e) {
-    if (String(e).includes("401")) {
-      const refreshed = await invoke("wfm_refresh_token").then(() => true).catch(() => false);
-      if (refreshed) return await invoke<T>(command, args);
-      throw new Error("Session expired. Please log in again in the Trading tab.");
-    }
-    throw e;
-  }
-}
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 

@@ -169,6 +169,11 @@ pub struct Wfm {
     top_cache: Mutex<Option<(Instant, Vec<WfmTopItem>)>>,
     /// Prime-set (name, slug) pairs, fetched once per session.
     prime_sets_cache: Mutex<Option<Vec<(String, String)>>>,
+    /// Shared agent so every request — not just the few call sites that set
+    /// their own `.timeout()` — has a ceiling. A stalled connection on an
+    /// unbounded one would otherwise hang its caller forever, the same way a
+    /// stalled updater download used to (see CHANGELOG v4.9.1).
+    agent: ureq::Agent,
 }
 
 impl Default for Wfm {
@@ -180,6 +185,7 @@ impl Default for Wfm {
             price_cache: Mutex::new(std::collections::HashMap::new()),
             top_cache: Mutex::new(None),
             prime_sets_cache: Mutex::new(None),
+            agent: ureq::AgentBuilder::new().timeout(Duration::from_secs(20)).build(),
         }
     }
 }
@@ -223,11 +229,11 @@ impl Wfm {
     fn request(&self, method: &str, path: &str, auth_header: &str) -> ureq::Request {
         let url = format!("{}{}", API_BASE, path);
         let req = match method {
-            "POST" => ureq::post(&url),
-            "PUT" => ureq::put(&url),
-            "PATCH" => ureq::patch(&url),
-            "DELETE" => ureq::delete(&url),
-            _ => ureq::get(&url),
+            "POST" => self.agent.post(&url),
+            "PUT" => self.agent.put(&url),
+            "PATCH" => self.agent.patch(&url),
+            "DELETE" => self.agent.delete(&url),
+            _ => self.agent.get(&url),
         };
         req.set("Authorization", auth_header)
             .set("Content-Type", "application/json")
@@ -346,7 +352,8 @@ impl Wfm {
     /// this instead. `err_ctx` prefixes the failure string each caller wants.
     fn me(&self, access_token: &str, err_ctx: &str) -> Result<serde_json::Value, String> {
         self.wait();
-        ureq::get(&format!("{}/v2/me", API_BASE))
+        self.agent
+            .get(&format!("{}/v2/me", API_BASE))
             .set("Authorization", &format!("Bearer {}", access_token))
             .set("language", "en")
             .set("platform", "pc")
@@ -433,7 +440,8 @@ impl Wfm {
     pub fn login(&self, email: &str, password: &str) -> Result<String, String> {
         let body = serde_json::json!({ "email": email, "password": password });
         self.wait();
-        let resp = ureq::post(&format!("{}/v1/auth/signin", API_BASE))
+        let resp = self.agent
+            .post(&format!("{}/v1/auth/signin", API_BASE))
             .set("Content-Type", "application/json")
             .set("Authorization", "JWT")
             .set("User-Agent", USER_AGENT)
@@ -481,7 +489,8 @@ impl Wfm {
             "refreshToken": refresh_token,
         });
         self.wait();
-        let json: serde_json::Value = ureq::post(&format!("{}/auth/refresh", API_BASE))
+        let json: serde_json::Value = self.agent
+            .post(&format!("{}/auth/refresh", API_BASE))
             .set("Content-Type", "application/json")
             .set("User-Agent", USER_AGENT)
             .send_string(&body.to_string())
@@ -506,7 +515,8 @@ impl Wfm {
         if jwt.is_empty() {
             return None;
         }
-        let resp = ureq::get("https://warframe.market/")
+        let resp = self.agent
+            .get("https://warframe.market/")
             .set("Cookie", &format!("JWT={}", jwt))
             .set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
             .set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
@@ -641,7 +651,8 @@ impl Wfm {
     pub fn item_orders(&self, url_name: &str, mod_rank: Option<u32>) -> Result<serde_json::Value, String> {
         let auth = self.auth_opt();
         self.wait();
-        let mut req = ureq::get(&format!("{}/v2/orders/item/{}", API_BASE, url_name))
+        let mut req = self.agent
+            .get(&format!("{}/v2/orders/item/{}", API_BASE, url_name))
             .set("language", "en")
             .set("platform", "pc")
             .set("User-Agent", USER_AGENT);
@@ -694,7 +705,8 @@ impl Wfm {
     pub fn item_statistics(&self, url_name: &str) -> Result<serde_json::Value, String> {
         let auth = self.auth_opt();
         self.wait();
-        let mut req = ureq::get(&format!("{}/v1/items/{}/statistics", API_BASE, url_name))
+        let mut req = self.agent
+            .get(&format!("{}/v1/items/{}/statistics", API_BASE, url_name))
             .set("language", "en")
             .set("platform", "pc")
             .set("User-Agent", USER_AGENT);
@@ -817,7 +829,8 @@ impl Wfm {
     /// (/v1/riven/attributes was removed by WFM).
     pub fn riven_attributes(&self) -> Result<Vec<String>, String> {
         self.auction_wait();
-        let json: serde_json::Value = ureq::get(&format!("{}/v1/auctions/search", API_BASE))
+        let json: serde_json::Value = self.agent
+            .get(&format!("{}/v1/auctions/search", API_BASE))
             .query("type", "riven")
             .set("language", "en")
             .set("platform", "pc")
@@ -895,8 +908,11 @@ impl Wfm {
 
     /// Switch an auction between Auction and Direct Sale by close-and-recreate
     /// (WFM's update endpoint won't change is_direct_sell). Fetches the full
-    /// entry first so attributes and polarity carry over. Returns the new
-    /// auction JSON; the caller already holds the now-closed id it passed in.
+    /// entry first so attributes and polarity carry over. Returns the auction
+    /// that now stands in for `auction_id`. When WFM rejected the new type,
+    /// that is the original listing put back, together with the rejection
+    /// reason — the old auction is closed before the new one is attempted, so
+    /// a straight `?` on the create would otherwise leave the riven unlisted.
     pub fn switch_riven_type(
         &self,
         auction_id: &str,
@@ -904,7 +920,7 @@ impl Wfm {
         starting_price: u32,
         buyout_price: Option<u32>,
         visible: bool,
-    ) -> Result<serde_json::Value, String> {
+    ) -> Result<(serde_json::Value, Option<String>), String> {
         let auth = self.v1_auth()?;
 
         // Fetch the full detail so every field (attributes, polarity, ...) carries over.
@@ -935,22 +951,36 @@ impl Wfm {
         self.call("PUT", &format!("/v1/auctions/entry/{}/close", auction_id), &auth)
             .map_err(auction_error("Delete auction"))?;
 
-        // Create the replacement with the chosen type.
-        let mut payload = serde_json::json!({
-            "item":               item_payload,
-            "starting_price":     starting_price,
-            "minimal_reputation": minimal_reputation,
-            "note":               note,
-            "visible":            visible,
-            "is_direct_sell":     new_is_direct_sell,
-        });
-        payload["buyout_price"] = serde_json::json!(buyout_price);
+        let create = |starting_price: u32, buyout_price: Option<u32>, visible: bool, is_direct_sell: bool| -> Result<serde_json::Value, String> {
+            let mut payload = serde_json::json!({
+                "item":               item_payload,
+                "starting_price":     starting_price,
+                "minimal_reputation": minimal_reputation,
+                "note":               note,
+                "visible":            visible,
+                "is_direct_sell":     is_direct_sell,
+            });
+            payload["buyout_price"] = serde_json::json!(buyout_price);
+            self.auction_wait();
+            self.send_json("POST", "/v1/auctions/create", &auth, payload)
+                .map_err(auction_error("Create riven auction"))?
+                .into_json()
+                .map_err(|e| format!("Parse auction response: {}", e))
+        };
 
-        self.auction_wait();
-        let resp = self
-            .send_json("POST", "/v1/auctions/create", &auth, payload)
-            .map_err(auction_error("Create riven auction"))?;
-        resp.into_json().map_err(|e| format!("Parse auction response: {}", e))
+        // Create the replacement with the chosen type.
+        let rejected = match create(starting_price, buyout_price, visible, new_is_direct_sell) {
+            Ok(json) => return Ok((json, None)),
+            Err(e) => e,
+        };
+        // The old listing is already closed. Put it back as it was, so a
+        // rejected switch does not leave the riven unlisted.
+        let (orig_starting, orig_buyout, orig_visible, orig_direct_sell) =
+            original_riven_listing_params(auction, starting_price, visible, new_is_direct_sell);
+        match create(orig_starting, orig_buyout, orig_visible, orig_direct_sell) {
+            Ok(json) => Ok((json, Some(format!("{rejected}. The listing was put back unchanged.")))),
+            Err(e) => Err(format!("{rejected}. The old listing is closed and could not be put back: {e}")),
+        }
     }
 
     /// Close (delete) a riven auction.
@@ -1043,7 +1073,8 @@ impl Wfm {
     /// The full warframe.market item list (v2; v1 /items 404s).
     pub fn items(&self) -> Result<Vec<WfmItem>, String> {
         self.wait();
-        let json: serde_json::Value = ureq::get(&format!("{}/v2/items", API_BASE))
+        let json: serde_json::Value = self.agent
+            .get(&format!("{}/v2/items", API_BASE))
             .call()
             .map_err(|e| format!("wfm items: {}", e))?
             .into_json()
@@ -1072,7 +1103,7 @@ impl Wfm {
     pub fn price_for_slug(&self, slug: &str) -> Result<Option<u32>, String> {
         self.wait();
         let url = format!("{}/v1/items/{}/statistics", API_BASE, slug);
-        match ureq::get(&url).call() {
+        match self.agent.get(&url).call() {
             Ok(resp) => {
                 let json: serde_json::Value = resp.into_json().map_err(|e| format!("wfm price parse: {}", e))?;
                 let h48 = json["payload"]["statistics_closed"]["48hours"].as_array();
@@ -1111,7 +1142,8 @@ impl Wfm {
     pub fn stats_7day(&self, slug: &str) -> Option<(u32, f64)> {
         self.wait();
         let url = format!("{}/v1/items/{}/statistics", API_BASE, slug);
-        let json: serde_json::Value = ureq::get(&url)
+        let json: serde_json::Value = self.agent
+            .get(&url)
             .timeout(Duration::from_secs(10))
             .call()
             .ok()?
@@ -1146,7 +1178,8 @@ impl Wfm {
 
     fn fetch_prime_sets(&self) -> Vec<(String, String)> {
         self.wait();
-        let resp = ureq::get(&format!("{}/v2/items", API_BASE))
+        let resp = self.agent
+            .get(&format!("{}/v2/items", API_BASE))
             .set("User-Agent", USER_AGENT)
             .timeout(Duration::from_secs(15))
             .call();
@@ -1393,6 +1426,25 @@ fn auction_error(action: &'static str) -> impl Fn(String) -> String {
     move |e| format!("{}: {}", action, e)
 }
 
+/// The params to recreate `auction` exactly as it was, for when WFM rejects
+/// a riven type switch after the original has already been closed. Reads
+/// from the fetched auction JSON; a missing/wrong-typed field falls back to
+/// the value the caller was about to switch to (the closest we can get back
+/// to "unchanged" without that field).
+fn original_riven_listing_params(
+    auction: &serde_json::Value,
+    starting_price: u32,
+    visible: bool,
+    new_is_direct_sell: bool,
+) -> (u32, Option<u32>, bool, bool) {
+    let starting = auction["starting_price"].as_u64().unwrap_or(starting_price as u64) as u32;
+    let buyout = auction["buyout_price"].as_u64().map(|v| v as u32);
+    let visible = auction["visible"].as_bool().unwrap_or(visible);
+    // The type being switched away from is the type the original listing had.
+    let direct_sell = auction["is_direct_sell"].as_bool().unwrap_or(!new_is_direct_sell);
+    (starting, buyout, visible, direct_sell)
+}
+
 // ==============================================================================
 // Tests — the pure core, no network
 // ==============================================================================
@@ -1400,6 +1452,18 @@ fn auction_error(action: &'static str) -> impl Fn(String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_agent_has_a_request_timeout() {
+        // A stalled connection on an unbounded ureq free-function call could
+        // hang its caller forever (the same bug class fixed for the updater in
+        // v4.9.1) — every Wfm request must go through an agent with a timeout.
+        let debug = format!("{:?}", Wfm::default().agent);
+        assert!(
+            debug.contains("timeout: Some("),
+            "expected the shared agent to carry a timeout, got: {debug}"
+        );
+    }
 
     #[test]
     fn slug_lowercases_spaces_and_strips_punctuation() {
@@ -1443,6 +1507,42 @@ mod tests {
         // Too few points to trim → plain median.
         assert_eq!(trimmed_median_from_stats(&[bucket(5.0), bucket(7.0)]), Some(6));
         assert_eq!(trimmed_median_from_stats(&[]), None);
+    }
+
+    #[test]
+    fn original_listing_params_read_back_what_was_there() {
+        let auction = serde_json::json!({
+            "starting_price": 40, "buyout_price": 90, "visible": false, "is_direct_sell": false,
+        });
+        // Switching away from Auction (is_direct_sell false) to Direct Sale (true).
+        assert_eq!(
+            original_riven_listing_params(&auction, 999, true, true),
+            (40, Some(90), false, false),
+        );
+    }
+
+    #[test]
+    fn original_listing_params_fall_back_when_fields_are_missing() {
+        // A buyout-less auction has no "buyout_price" key at all.
+        let auction = serde_json::json!({ "starting_price": 40, "visible": true });
+        let (starting, buyout, visible, direct_sell) =
+            original_riven_listing_params(&auction, 999, false, true);
+        assert_eq!((starting, buyout, visible), (40, None, true));
+        // No "is_direct_sell" to read back — falls back to the opposite of
+        // the type that was being switched to (the type that was asked for
+        // was by definition not what the listing already was).
+        assert!(!direct_sell);
+    }
+
+    #[test]
+    fn original_listing_params_fall_back_on_wrong_types() {
+        let auction = serde_json::json!({
+            "starting_price": "not a number", "visible": "not a bool", "is_direct_sell": "nope",
+        });
+        assert_eq!(
+            original_riven_listing_params(&auction, 123, true, false),
+            (123, None, true, true),
+        );
     }
 
     #[test]
