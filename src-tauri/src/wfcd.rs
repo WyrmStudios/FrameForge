@@ -859,7 +859,7 @@ const DE_MANIFEST_BASE: &str = "https://content.warframe.com/PublicExport/Manife
 /// Export files worth checking for a name this app doesn't already have.
 /// Deliberately a short list: these are exactly the categories a brand-new
 /// item is likely to land in on patch day, before WFCD has caught up.
-const DE_EXPORTS: [&str; 7] = [
+const DE_EXPORTS: [&str; 8] = [
     "ExportResources",
     "ExportWarframes",
     "ExportWeapons",
@@ -867,6 +867,7 @@ const DE_EXPORTS: [&str; 7] = [
     "ExportGear",
     "ExportFlavour",
     "ExportUpgrades",
+    "ExportRelicArcane",
 ];
 
 /// Decode the index's LZMA1 "alone" format (13-byte header + raw stream) into
@@ -898,6 +899,21 @@ fn de_entries<'a>(exports: &'a [&'a serde_json::Value]) -> impl Iterator<Item = 
         .flatten()
 }
 
+/// DE names all four refinements of a relic identically (e.g. "Axi C14
+/// Relic" for Intact/Exceptional/Flawless/Radiant alike); the path's suffix
+/// tells them apart, and the rest of this app names them as WFCD does.
+fn relic_refinement_name(unique: &str, name: &str) -> String {
+    const REFINEMENTS: [(&str, &str); 4] =
+        [("Bronze", "Intact"), ("Silver", "Exceptional"), ("Gold", "Flawless"), ("Platinum", "Radiant")];
+    let (Some(base), true) = (name.strip_suffix(" Relic"), unique.contains("/Projections/")) else {
+        return name.to_string();
+    };
+    REFINEMENTS
+        .iter()
+        .find(|(suffix, _)| unique.ends_with(suffix))
+        .map_or_else(|| name.to_string(), |(_, refinement)| format!("{base} {refinement}"))
+}
+
 /// DE's own export names, already localized (the `_en` files carry plain
 /// text, not a language key needing a dict lookup like ExportResources does).
 fn parse_de_names(exports: &[&serde_json::Value]) -> HashMap<String, String> {
@@ -905,7 +921,7 @@ fn parse_de_names(exports: &[&serde_json::Value]) -> HashMap<String, String> {
         .filter_map(|entry| {
             let unique = entry.get("uniqueName")?.as_str()?;
             let name = strip_tags(entry.get("name")?.as_str()?);
-            (!name.is_empty()).then(|| (unique.to_string(), name.to_string()))
+            (!name.is_empty()).then(|| (unique.to_string(), relic_refinement_name(unique, name)))
         })
         .collect()
 }
@@ -2524,6 +2540,38 @@ mod tests {
         assert_eq!(names.get("/Lotus/A").map(String::as_str), Some("Red Shard"));
         assert!(!names.contains_key("/Lotus/B"));
         assert!(!names.contains_key("/Lotus/C"));
+    }
+
+    #[test]
+    fn relic_refinement_name_disambiguates_by_path_suffix() {
+        const AXI_C14_INTACT: &str = "/Lotus/Types/Game/Projections/T4VoidProjectionCBronze";
+        const AXI_C14_RADIANT: &str = "/Lotus/Types/Game/Projections/T4VoidProjectionCPlatinum";
+
+        assert_eq!(relic_refinement_name(AXI_C14_INTACT, "Axi C14 Relic"), "Axi C14 Intact");
+        assert_eq!(relic_refinement_name(AXI_C14_RADIANT, "Axi C14 Relic"), "Axi C14 Radiant");
+
+        // Not a relic path at all — left untouched.
+        assert_eq!(relic_refinement_name("/Lotus/Weapons/Tenno/Rifle/Braton", "Braton"), "Braton");
+
+        // A relic path but the name doesn't end in " Relic" — left untouched.
+        assert_eq!(relic_refinement_name(AXI_C14_INTACT, "Something Else"), "Something Else");
+    }
+
+    #[test]
+    fn parse_de_names_disambiguates_relic_refinements() {
+        const AXI_C14_INTACT: &str = "/Lotus/Types/Game/Projections/T4VoidProjectionCBronze";
+        const AXI_C14_RADIANT: &str = "/Lotus/Types/Game/Projections/T4VoidProjectionCPlatinum";
+        let export = serde_json::json!({
+            "ExportRelicArcane": [
+                { "uniqueName": AXI_C14_INTACT, "name": "Axi C14 Relic" },
+                { "uniqueName": AXI_C14_RADIANT, "name": "Axi C14 Relic" }
+            ]
+        });
+
+        let names = parse_de_names(&[&export]);
+
+        assert_eq!(names.get(AXI_C14_INTACT).map(String::as_str), Some("Axi C14 Intact"));
+        assert_eq!(names.get(AXI_C14_RADIANT).map(String::as_str), Some("Axi C14 Radiant"));
     }
 
     #[test]
