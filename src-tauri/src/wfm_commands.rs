@@ -3,7 +3,7 @@ use tauri::{Manager, State};
 use crate::app_state::AppState;
 use crate::cache::atomic_write;
 use crate::catalogue::fix_category;
-use crate::inventory_state::{load_inventory_state_cache, CachedItem};
+use crate::inventory_state::{persist_inventory_state_cache, CachedItem};
 use crate::resolver::ItemResolver;
 use crate::wfm::{to_wfm_slug, WfmItem, WfmPrice, WfmRivenAttribute};
 // Moved to credentials.rs in the credentials batch.
@@ -406,17 +406,17 @@ pub(crate) fn wfm_get_riven_attributes(state: State<AppState>) -> Result<Vec<Str
 pub(crate) fn wfm_get_item_info(state: State<AppState>, url_name: String) -> Result<serde_json::Value, String> {
     let mut data = state.wfm.item_info(&url_name)?;
 
-    // Enrich with modMaxRank from inventory_state_cache.json — the canonical source.
+    // Enrich with modMaxRank from the catalogue. inventory_state_cache.json is
+    // rewritten without it on every blob scan, so it is not a safe home for this.
     // Match by display name since url_name ↔ unique_name conversion isn't 1:1.
     if let Some(wfm_name) = data["i18n"]["en"]["name"].as_str()
         .or_else(|| data["name"].as_str())
     {
         let wfm_name_lc = wfm_name.to_lowercase();
-        let inv = load_inventory_state_cache(&state.inventory_state_cache_path);
-        if let Some(max_rank) = inv.items.values()
-            .find(|item| item.name.to_lowercase() == wfm_name_lc)
-            .and_then(|item| item.mod_max_rank)
-        {
+        let max_rank = state.wfcd_items.lock().unwrap_or_else(|e| e.into_inner()).iter()
+            .find(|item| item.fusion_limit.is_some() && item.name.to_lowercase() == wfm_name_lc)
+            .and_then(|item| item.fusion_limit);
+        if let Some(max_rank) = max_rank {
             data["modMaxRank"] = serde_json::json!(max_rank);
         }
     }
@@ -588,8 +588,6 @@ pub(crate) fn get_item_price(item_name: String, state: State<AppState>) -> Resul
     // Persist WFM price into the inventory cache file so it survives restarts.
     // Only write for tradeable items: prime parts/blueprints (have ducats) and mods/arcanes.
     if let Some(plat) = price {
-        let cache_path = &state.inventory_state_cache_path;
-        let mut inv = load_inventory_state_cache(cache_path);
         let items = state.wfcd_items.lock().map_err(|e| e.to_string())?;
         // Key the cache entry on the canonical unique_name, not the display string.
         let unique = ItemResolver::from_items(&items)
@@ -599,12 +597,13 @@ pub(crate) fn get_item_price(item_name: String, state: State<AppState>) -> Resul
             let cat = fix_category(&item.name, &item.item_type, &item.product_category, &item.category, &item.unique_name);
             let tradeable = item.ducats.is_some() || matches!(cat.as_str(), "Mods" | "Arcanes");
             if tradeable {
-                inv.items.entry(item.unique_name.clone())
-                    .or_insert_with(|| CachedItem { unique_name: item.unique_name.clone(), ..Default::default() })
-                    .wfm_price = Some(plat);
-                if let Ok(json) = serde_json::to_string(&inv) {
-                    let _ = atomic_write(cache_path, json.as_bytes());
-                }
+                let unique_name = item.unique_name.clone();
+                drop(items);
+                let _ = persist_inventory_state_cache(&state.inventory_state_cache_path, |inv| {
+                    inv.items.entry(unique_name.clone())
+                        .or_insert_with(|| CachedItem { unique_name, ..Default::default() })
+                        .wfm_price = Some(plat);
+                });
             }
         }
     }

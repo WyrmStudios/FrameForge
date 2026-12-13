@@ -392,6 +392,10 @@ fn process_blob(
     last_snapshot_date: &mut String,
     now: i64,
 ) -> bool {
+    // This rebuild reads existing_wfm then later replaces the whole file with it folded
+    // back in; held for both so another writer's price update can't land in between and
+    // then get overwritten by this stale copy of it.
+    let cache_guard = crate::inventory_state::inventory_cache_lock();
     let existing_wfm: HashMap<String, u32> =
         load_inventory_state_cache(&inventory_state_cache_path.to_path_buf())
             .items.into_iter()
@@ -408,6 +412,7 @@ fn process_blob(
     if let Ok(json) = serde_json::to_string(&sc) {
         let _ = atomic_write(inventory_state_cache_path, json.as_bytes());
     }
+    drop(cache_guard);
     *current_companions = sc.companions.clone();
     if blob_log_enabled.load(Ordering::Relaxed) {
         let ts = chrono::Utc::now().format("%Y-%m-%dT%H-%M-%SZ").to_string();

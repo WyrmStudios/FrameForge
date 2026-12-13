@@ -60,9 +60,6 @@ pub(crate) struct CachedItem {
     /// Populated from the blob's ModularParts array with names looked up from WFCD + corrections.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) modular_parts: Vec<ModularPart>,
-    /// Maximum rank this mod/arcane can reach (from WFCD fusionLimit). Absent for non-mod items.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) mod_max_rank: Option<u32>,
     /// Maximum level cap override (from WFCD maxLevelCap). Only set for items that exceed rank 30
     /// (e.g. Paracesis, Ironbride, Necramechs). Absent when the standard 30-cap applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -462,16 +459,26 @@ pub(crate) fn load_inventory_state_cache(path: &PathBuf) -> InventoryStateCache 
         .unwrap_or_default()
 }
 
+/// Every writer of inventory_state_cache.json loads, changes and rewrites the
+/// whole file. Held from the load to the write, so one writer cannot put back
+/// a copy that another has since replaced.
+pub(crate) fn inventory_cache_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Shared read-modify-write for inventory_state_cache.json: loads via
 /// `load_inventory_state_cache` (so every writer sees the same read-or-default
 /// behavior), applies `mutate`, then serializes and atomically writes back.
 /// Callers that used to hand-roll this (read → mutate → atomic_write) should
 /// go through this instead so there's one place that owns the file's
-/// read/write contract.
+/// read/write contract — and so every writer holds `inventory_cache_lock`
+/// for the whole load-mutate-write cycle, not just the write.
 pub(crate) fn persist_inventory_state_cache(
     path: &PathBuf,
     mutate: impl FnOnce(&mut InventoryStateCache),
 ) -> Result<(), String> {
+    let _guard = inventory_cache_lock();
     let mut cache = load_inventory_state_cache(path);
     mutate(&mut cache);
     serde_json::to_string(&cache)
@@ -511,5 +518,53 @@ mod mastery_cap_tests {
         // 5 Forma already reaches the max_level_cap; more Forma can't exceed it.
         assert_eq!(effective_mastery_cap(Some(40), 6), 40);
         assert_eq!(effective_mastery_cap(Some(40), 10), 40);
+    }
+}
+
+#[cfg(test)]
+mod persist_inventory_state_cache_tests {
+    use super::{persist_inventory_state_cache, load_inventory_state_cache, CachedItem};
+    use std::path::PathBuf;
+
+    /// Each test gets its own file so they can run in parallel.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join("frameforge-inventory-state-tests");
+        std::fs::create_dir_all(&dir).expect("temp dir is always writable");
+        let path = dir.join(format!("{name}.json"));
+        let _ = std::fs::remove_file(&path);
+        path
+    }
+
+    /// catalogue.rs, blob_capture.rs, wfm_queue.rs and wfm_commands.rs all load,
+    /// change and rewrite this same file from different threads. Without a shared
+    /// lock spanning the whole read-modify-write, a slower writer's stale read
+    /// clobbers a faster writer's update once it finally saves — this reproduces
+    /// that with real threads (not just a logical race) and checks nothing is lost.
+    #[test]
+    fn concurrent_writers_do_not_lose_each_others_entries() {
+        let path = scratch("concurrent_price_writes");
+        std::thread::scope(|s| {
+            for t in 0..8 {
+                let path = &path;
+                s.spawn(move || {
+                    for i in 0..25 {
+                        let unique_name = format!("item_{t}_{i}");
+                        let _ = persist_inventory_state_cache(path, |inv| {
+                            inv.items.entry(unique_name.clone())
+                                .or_insert_with(|| CachedItem { unique_name, ..Default::default() })
+                                .wfm_price = Some(i);
+                        });
+                    }
+                });
+            }
+        });
+        let cache = load_inventory_state_cache(&path);
+        for t in 0..8 {
+            for i in 0..25u32 {
+                let key = format!("item_{t}_{i}");
+                let entry = cache.items.get(&key).unwrap_or_else(|| panic!("lost {key}"));
+                assert_eq!(entry.wfm_price, Some(i));
+            }
+        }
     }
 }
