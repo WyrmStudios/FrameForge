@@ -1,5 +1,26 @@
 # Changelog
 
+## v4.10.0 — 2026-12-17
+
+Promotes the v4.9.1 and v4.9.2 beta-channel fixes to the stable channel: updater reliability, Companion API session scan, settings-load reliability, and trade listing fixes.
+
+🔧 Bug Fixes — Updater
+`download_and_install` had no timeout and no real progress or error reporting, so a stalled connection left the "Installing…" badge frozen forever, with the install promise neither resolving nor rejecting. Added a 30-second timeout on the update check and a 10-minute timeout on the full download+install, wired through a new `update-progress` event into the header badge (now shows a live download percentage or MB total), and added a visible error state with a retry button so a failed or timed-out update is obvious instead of silent.
+
+🔧 Bug Fixes — Companion API
+Credential scanning only found the login session's `Nonce` field when it sat after the account `id` in memory; DE's login response now sometimes places it hundreds of bytes ahead instead, which the scanner could never find. It now searches both directions, and rejects a nonce whose digit run was cut off by the end of a scanned chunk instead of silently accepting a truncated value. Separately, any single memory region over 128 MiB was skipped outright, which could skip the login session entirely on heap layouts where it lives inside a larger mapping — oversized regions are now read in overlapping chunks instead of being skipped.
+
+🔧 Bug Fixes — Settings
+A failed settings load on startup silently and permanently blocked all further settings saves for the rest of the session, with no indication anything was wrong — saves just stopped working. The load is now retried once before giving up, and a failure is logged instead of disappearing silently.
+
+🔧 Bug Fixes — Trading
+Matching a completed trade back to its market listing used a loose substring match on the item name, which could update the wrong listing when multiple listings shared overlapping names. Matching is now exact on name and mod rank. Undoing a trade now adds the sold copies back onto the listing's current live state instead of restoring an old snapshot, which could otherwise undo other changes made since. A second, redundant Revert control on the trade whisper card was also removed — Undo on the listing itself is the one path now.
+
+🔧 Bug Fixes — Catalogue
+DE's Public Export names all four refinements of a relic (Intact/Exceptional/Flawless/Radiant) identically, so relic names collapsed onto one shared label. Each refinement is now disambiguated using its own path suffix instead.
+
+---
+
 ## v4.9.2 — 2026-12-13
 
 Companion API session scan, settings-load reliability, and trade listing fixes.
