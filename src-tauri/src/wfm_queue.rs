@@ -4,10 +4,9 @@ use tauri::{Emitter, State};
 use tracing::warn;
 
 use crate::app_state::AppState;
-use crate::cache::atomic_write;
 use crate::catalogue::fix_category;
 use crate::events;
-use crate::inventory_state::{load_inventory_state_cache, CachedItem};
+use crate::inventory_state::{load_inventory_state_cache, persist_inventory_state_cache, CachedItem};
 use crate::resolver::{self, ItemResolver};
 use crate::wfm::to_wfm_slug;
 
@@ -122,14 +121,13 @@ pub(crate) fn start_wfm_queue(app: tauri::AppHandle, state: State<'_, AppState>)
 
             // Write price + tradeable_wfm into inventory_state_cache.json if we know the item.
             if let Some((unique_name, _)) = slug_map.get(&slug) {
-                let mut inv = load_inventory_state_cache(&cache_path);
-                let entry = inv.items.entry(unique_name.clone())
-                    .or_insert_with(|| CachedItem { unique_name: unique_name.clone(), ..Default::default() });
-                entry.wfm_price     = price;
-                entry.tradeable_wfm = tradeable;
-                if let Ok(json) = serde_json::to_string(&inv) {
-                    let _ = atomic_write(&cache_path, json.as_bytes());
-                }
+                let unique_name = unique_name.clone();
+                let _ = persist_inventory_state_cache(&cache_path, |inv| {
+                    let entry = inv.items.entry(unique_name.clone())
+                        .or_insert_with(|| CachedItem { unique_name, ..Default::default() });
+                    entry.wfm_price     = price;
+                    entry.tradeable_wfm = tradeable;
+                });
             }
 
             // Notify the frontend.

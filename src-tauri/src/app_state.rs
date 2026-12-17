@@ -108,6 +108,9 @@ pub struct AppState {
     pub wiki_reward_names: Mutex<std::collections::HashSet<String>>,
     /// weapon unique_name → riven disposition (omegaAttenuation). Populated from All.json.
     pub weapon_dispositions: Mutex<HashMap<String, f32>>,
+    /// unique_name → display name for items DE's own Public Export names but
+    /// `wfcd_items` doesn't carry at all yet (a brand-new item this patch).
+    pub extra_names: Mutex<Arc<HashMap<String, String>>>,
     /// Last-known quantities from memory scans. Shared with monitor thread.
     pub current_quantities: Arc<Mutex<HashMap<String, i64>>>,
     /// Stable unique items (weapons/warframes) seen in 2+ consecutive scans.

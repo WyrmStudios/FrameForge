@@ -296,6 +296,9 @@ pub fn scan_auth_credentials(data: &[u8]) -> Option<(String, String)> {
     // Key insight from devtools: accountId=594144e63ade7f2f2091c48e (24ch), nonce len=9
     // The 24-char hex accountId is a MongoDB ObjectId — correct format.
     // The 9-digit nonce IS valid — it's a server-issued integer session token.
+    //
+    // The login response has been seen with Nonce on either side of id: as of
+    // December 2026 it sits about 900 bytes ahead of it, not just after.
 
     // Search for "id":"<24hexchars>" near "Nonce":<digits>
     let id_key = b"\"id\":\"";
@@ -309,11 +312,19 @@ pub fn scan_auth_credentials(data: &[u8]) -> Option<(String, String)> {
         if !id_bytes.iter().all(|&b| b.is_ascii_hexdigit()) { continue; }
         let account_id = std::str::from_utf8(id_bytes).unwrap_or("").to_string();
 
+        let nonce_search_start = pos.saturating_sub(2048);
         let nonce_search_end = (id_start + 2048).min(data.len());
-        if let Some(rel) = memchr::memmem::find(&data[id_start..nonce_search_end], nonce_key) {
-            let ns = id_start + rel + nonce_key.len();
+        // Forward first, so an id-led login keeps its own nonce when another
+        // object's sits just ahead of it. Behind the id, the nearest one wins.
+        let candidates = [
+            memchr::memmem::find(&data[id_start..nonce_search_end], nonce_key).map(|rel| id_start + rel),
+            memchr::memmem::rfind(&data[nonce_search_start..pos], nonce_key).map(|rel| nonce_search_start + rel),
+        ];
+        for at in candidates.into_iter().flatten() {
+            let ns = at + nonce_key.len();
             let ne = digits_end(data, ns);
-            if ne > ns && ne - ns >= 5 {
+            // Digits that reach the end of the buffer may be cut short by it.
+            if ne - ns >= 5 && ne < data.len() {
                 if let Ok(nonce) = std::str::from_utf8(&data[ns..ne]) {
                     return Some((account_id, nonce.to_string()));
                 }
@@ -333,7 +344,7 @@ pub fn scan_auth_credentials(data: &[u8]) -> Option<(String, String)> {
         if let Some(rel) = memchr::memmem::find(&data[id_end..nonce_search_end], nk) {
             let ns = id_end + rel + nk.len();
             let ne = digits_end(data, ns);
-            if ne > ns && ne - ns >= 5 {
+            if ne - ns >= 5 && ne < data.len() {
                 if let Ok(nonce) = std::str::from_utf8(&data[ns..ne]) {
                     return Some((account_id, nonce.to_string()));
                 }
@@ -1888,6 +1899,29 @@ mod credential_scan_tests {
         let (account_id, nonce) = scan_auth_credentials(buf).expect("should find credentials");
         assert_eq!(account_id, "594144e63ade7f2f2091c48e");
         assert_eq!(nonce, "123456789");
+    }
+
+    #[test]
+    fn auth_credentials_finds_nonce_ahead_of_id() {
+        let buf = br#"{"DisplayName":"x","Nonce":123456789,"BuildLabel":"y","id":"594144e63ade7f2f2091c48e","Token":"z"}"#;
+        let (account_id, nonce) = scan_auth_credentials(buf).expect("should find credentials");
+        assert_eq!(account_id, "594144e63ade7f2f2091c48e");
+        assert_eq!(nonce, "123456789");
+    }
+
+    #[test]
+    fn auth_credentials_prefers_the_nonce_after_the_id_over_an_earlier_object() {
+        let buf = br#"{"Nonce":null}{"Nonce":999999999}{"id":"594144e63ade7f2f2091c48e","Nonce":123456789}"#;
+        let (_, nonce) = scan_auth_credentials(buf).expect("should find credentials");
+        assert_eq!(nonce, "123456789");
+    }
+
+    #[test]
+    fn auth_credentials_rejects_a_nonce_cut_off_by_the_buffer_end() {
+        let buf = br#"{"id":"594144e63ade7f2f2091c48e","Nonce":123456"#;
+        assert_eq!(scan_auth_credentials(buf), None);
+        let buf = b"accountId=594144e63ade7f2f2091c48e&nonce=123456";
+        assert_eq!(scan_auth_credentials(buf), None);
     }
 
     #[test]

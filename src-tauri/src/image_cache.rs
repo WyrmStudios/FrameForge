@@ -1,9 +1,15 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::State;
 use tracing::debug;
 
 use crate::app_state::AppState;
+
+/// True if `name` is a single path component with no traversal/separator tricks,
+/// i.e. safe to join onto `cache_dir` for both reads and writes.
+fn is_safe_filename(name: &str) -> bool {
+    !name.is_empty() && Path::new(name).file_name().and_then(|f| f.to_str()) == Some(name)
+}
 
 /// Minimal HTTP file server for the local image cache.
 /// Accepts GET /{filename} and serves files from `cache_dir`.
@@ -24,7 +30,7 @@ pub(crate) async fn serve_image_files(listener: tokio::net::TcpListener, cache_d
                 .and_then(|l| l.strip_prefix("GET /"))
                 .and_then(|l| l.split_whitespace().next())
             {
-                Some(f) if !f.is_empty() && !f.contains("..") && !f.contains('/') && !f.contains('\\') => f,
+                Some(f) if is_safe_filename(f) => f,
                 _ => {
                     let _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n").await;
                     return;
@@ -75,7 +81,7 @@ pub(crate) async fn prewarm_image_cache(state: tauri::State<'_, AppState>) -> Re
             .filter_map(|i| i.image_name.clone())
             .collect::<HashSet<_>>()
             .into_iter()
-            .filter(|n| !cache_dir.join(n).exists())
+            .filter(|n| is_safe_filename(n) && !cache_dir.join(n).exists())
             .collect();
 
         if names.is_empty() { return; }
@@ -107,4 +113,39 @@ pub(crate) async fn prewarm_image_cache(state: tauri::State<'_, AppState>) -> Re
     }); // intentionally not awaited — fire and forget
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_plain_filenames() {
+        assert!(is_safe_filename("Yareli_Prime_Neuroptics.png"));
+        assert!(is_safe_filename("a.webp"));
+    }
+
+    #[test]
+    fn rejects_empty() {
+        assert!(!is_safe_filename(""));
+    }
+
+    #[test]
+    fn rejects_parent_traversal() {
+        assert!(!is_safe_filename("../../etc/passwd"));
+        assert!(!is_safe_filename("..\\..\\windows\\system32\\evil.dll"));
+        assert!(!is_safe_filename(".."));
+    }
+
+    #[test]
+    fn rejects_embedded_separators() {
+        assert!(!is_safe_filename("sub/dir/file.png"));
+        assert!(!is_safe_filename("sub\\dir\\file.png"));
+    }
+
+    #[test]
+    fn rejects_absolute_paths() {
+        assert!(!is_safe_filename("/etc/passwd"));
+        assert!(!is_safe_filename("C:\\Windows\\System32\\evil.dll"));
+    }
 }

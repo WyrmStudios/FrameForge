@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::io::Write;
 use std::sync::atomic::Ordering;
 use tauri::{Emitter, State};
+use tracing::{info, warn};
 
 use crate::app_state::AppState;
 use crate::inventory_state::{load_inventory_state_cache, persist_inventory_state_cache, CachedItem};
@@ -14,6 +15,7 @@ use crate::{memory_scanner, truncate_chars};
 #[tauri::command]
 pub(crate) async fn scan_warframe_credentials(state: State<'_, AppState>) -> Result<(String, String, String), String> {
     if !state.companion_api_enabled.load(Ordering::SeqCst) {
+        warn!("Warframe API command refused: the setting is off in the backend");
         return Err("Warframe API is disabled in Settings".to_string());
     }
     tauri::async_runtime::spawn_blocking(scan_warframe_credentials_sync)
@@ -31,30 +33,60 @@ fn scan_warframe_credentials_sync() -> Result<(String, String, String), String> 
         .map_err(|e| format!("Cannot open Warframe process: {}", e))?;
 
     let mut address: usize = 0x10000;
-
     loop {
         let regions: Vec<_> = handle.regions_from(address).collect();
         if regions.is_empty() { break; }
+        if let Some(last) = regions.last() { address = last.base_address + last.region_size; }
 
-        for region in &regions {
-            address = region.base_address + region.region_size;
-            if !region.is_committed || !region.is_readable || region.is_executable { continue; }
-            if region.region_size > 128 * 1024 * 1024 { continue; }
-
-            let buffer = match handle.read(region.base_address, region.region_size) {
-                Some(r) => r,
-                None => continue,
-            };
-            if buffer.is_empty() { continue; }
-
-            if let Some((id, nonce)) = memory_scanner::scan_auth_credentials(&buffer) {
-                let steam_id = memory_scanner::scan_steam_id(&buffer).unwrap_or_default();
-                return Ok((id, nonce, steam_id));
-            }
+        if let Some(found) = scan_credential_regions(handle.as_ref(), regions) {
+            return Ok(found);
         }
     }
     Err("Credentials not found in memory. Make sure you are in the orbiter (not loading screen) and Warframe has been running for a few minutes.".into())
+}
 
+fn scan_credential_regions(
+    handle: &dyn crate::platform::ProcessHandle,
+    regions: impl IntoIterator<Item = crate::platform::MemoryRegionInfo>,
+) -> Option<(String, String, String)> {
+    // The login JSON has been seen in a 149 MiB heap mapping, so no mapping is
+    // too large to hold it. Chunking keeps the copy bounded instead of skipping it.
+    const CHUNK: usize = 64 * 1024 * 1024;
+    // scan_auth_credentials pairs an id with a nonce up to 2 KiB away, so this
+    // much overlap keeps a login that straddles two chunks whole in one.
+    const OVERLAP: usize = 8 * 1024;
+
+    let mut buffer = Vec::new();
+    let (mut scanned, mut bytes) = (0usize, 0usize);
+    for region in regions {
+        if !region.is_committed || !region.is_readable || region.is_executable { continue; }
+        scanned += 1;
+
+        let mut offset = 0;
+        while offset < region.region_size {
+            let len = (region.region_size - offset).min(CHUNK);
+            buffer.resize(len, 0);
+            let read = handle.read_into(region.base_address + offset, &mut buffer);
+            bytes += read;
+            if read > 0 {
+                let data = &buffer[..read];
+                if let Some((id, nonce)) = memory_scanner::scan_auth_credentials(data) {
+                    let steam_id = memory_scanner::scan_steam_id(data).unwrap_or_default();
+                    info!(
+                        region_mb = region.region_size >> 20,
+                        scanned_mb = bytes >> 20,
+                        has_steam_id = !steam_id.is_empty(),
+                        "API session found in game memory"
+                    );
+                    return Some((id, nonce, steam_id));
+                }
+            }
+            if offset + len == region.region_size { break; }
+            offset += len - OVERLAP;
+        }
+    }
+    warn!(regions = scanned, scanned_mb = bytes >> 20, "no API session found in game memory");
+    None
 }
 
 /// Scan Warframe memory for API request URLs — reveals exact endpoints the game uses.
@@ -341,6 +373,7 @@ fn urlencoding(s: &str) -> String {
 #[tauri::command]
 pub(crate) async fn fetch_warframe_inventory(account_id: String, nonce: String, steam_id: String, state: State<'_, AppState>) -> Result<serde_json::Value, String> {
     if !state.companion_api_enabled.load(Ordering::SeqCst) {
+        warn!("Warframe API command refused: the setting is off in the backend");
         return Err("Warframe API is disabled in Settings".to_string());
     }
     let log_enabled = state.api_log_enabled.load(Ordering::SeqCst);
@@ -378,6 +411,7 @@ pub(crate) async fn fetch_warframe_inventory(account_id: String, nonce: String, 
                     let _ = std::fs::write(&path, &text);
                 }
                 if status == 200 {
+                    info!(%status, bytes = text.len(), has_steam_id = !steam_id.is_empty(), url, "API inventory response");
                     return serde_json::from_str(&text)
                         .map_err(|e| format!("Parse failed: {} — body: {}", e, truncate_chars(&text, 200)));
                 }
@@ -386,6 +420,7 @@ pub(crate) async fn fetch_warframe_inventory(account_id: String, nonce: String, 
             Err(e) => { last_err = format!("Request to {} failed: {}", url, e); }
         }
     }
+    warn!(error = %last_err, "API inventory fetch failed");
     Err(last_err)
 }
 
@@ -407,4 +442,55 @@ pub(crate) fn log_api_changes(state: State<AppState>, changes: Vec<ApiChange>) -
         let _ = writeln!(f, "[{}] Companion API  | {} | {} → {}", ts, c.item_name, c.old_qty, c.new_qty);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod credential_region_tests {
+    use super::scan_credential_regions;
+    use crate::platform::{MemoryRegionInfo, Platform, ProcessAccess, RegionBacking};
+
+    fn region(buf: &[u8]) -> MemoryRegionInfo {
+        MemoryRegionInfo {
+            base_address: buf.as_ptr() as usize,
+            region_size: buf.len(),
+            is_committed: true,
+            is_readable: true,
+            is_executable: false,
+            backing: RegionBacking::Anonymous,
+        }
+    }
+
+    #[test]
+    fn credential_scan_finds_login_across_a_chunk_boundary_of_a_large_region() {
+        let login = br#"{"Nonce":123456789,"id":"594144e63ade7f2f2091c48e"}"#;
+        let mut heap = vec![0u8; 150 * 1024 * 1024];
+        let at = 64 * 1024 * 1024 - login.len() / 2;
+        heap[at..at + login.len()].copy_from_slice(login);
+        let process = Platform::open_process(std::process::id()).expect("current process is readable");
+
+        let found = scan_credential_regions(process.as_ref(), vec![region(&heap)]);
+
+        assert_eq!(
+            found,
+            Some(("594144e63ade7f2f2091c48e".to_string(), "123456789".to_string(), String::new()))
+        );
+    }
+
+    #[test]
+    fn credential_scan_skips_executable_and_non_readable_regions() {
+        let login = br#"{"id":"594144e63ade7f2f2091c48e","Nonce":123456789}"#.to_vec();
+        let mut not_executable = region(&login);
+        not_executable.is_executable = true;
+        assert_eq!(scan_credential_regions(
+            Platform::open_process(std::process::id()).unwrap().as_ref(),
+            vec![not_executable],
+        ), None);
+
+        let mut not_readable = region(&login);
+        not_readable.is_readable = false;
+        assert_eq!(scan_credential_regions(
+            Platform::open_process(std::process::id()).unwrap().as_ref(),
+            vec![not_readable],
+        ), None);
+    }
 }
