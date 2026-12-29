@@ -1339,5 +1339,54 @@
         "category": "Blueprints",
         "tradeable_wfm": false,
         "is_stackable": true
+    },
+    {
+        "path": "/Lotus/Weapons/Corpus/Melee/ShieldAndSword/CrpHammerShield/CrpHammerShield",
+        "route": {
+            "kind": "vendor",
+            "syndicate": "Ergo Glast"
+        }
+    },
+    {
+        "path": "/Lotus/Weapons/Tenno/Melee/Swords/CrpBigSlash/CrpBigSlash",
+        "route": {
+            "kind": "vendor",
+            "syndicate": "Ergo Glast"
+        }
+    },
+    {
+        "path": "/Lotus/Weapons/Corpus/Melee/CrpBriefcaseScythe/CrpBriefcaseScythe",
+        "route": {
+            "kind": "vendor",
+            "syndicate": "Ergo Glast"
+        }
+    },
+    {
+        "path": "/Lotus/Weapons/Corpus/Melee/CrpBriefcase2HKatana/CrpBriefcase2HKatana",
+        "route": {
+            "kind": "vendor",
+            "syndicate": "Ergo Glast"
+        }
+    },
+    {
+        "path": "/Lotus/Weapons/Corpus/BoardExec/Primary/CrpBEFerrox/CrpBEFerrox",
+        "route": {
+            "kind": "vendor",
+            "syndicate": "Ergo Glast"
+        }
+    },
+    {
+        "path": "/Lotus/Powersuits/PaxDuviricus/PaxDuviricus",
+        "route": {
+            "kind": "vendor",
+            "syndicate": "Acrithis"
+        }
+    },
+    {
+        "path": "/Lotus/Weapons/Tenno/LongGuns/PaxDuviricusShotgun/PaxDuviricusShotgun",
+        "route": {
+            "kind": "vendor",
+            "syndicate": "Acrithis"
+        }
     }
 ]
