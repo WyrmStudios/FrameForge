@@ -24,6 +24,17 @@ pub struct CatalogItem {
     pub ducats: Option<u32>,
     pub mastery_req: Option<u32>,
     pub max_level_cap: Option<u32>,
+    /// Max fusion rank for a Mod/Arcane (WFCD's `fusionLimit`). `None` for
+    /// everything else — mods/arcanes have no mastery-rank concept, so this
+    /// is the only way to tell a maxed copy from an unranked one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fusion_limit: Option<u32>,
+    /// True when this unique_name is currently credited as permanently
+    /// mastered (Mastery tab's own durable-provenance logic) — i.e. still
+    /// true even if the item was later sold. False for everything without
+    /// a mastery-rank concept (mods/arcanes/resources/etc).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mastered: bool,
     /// Whether levelling this item grants mastery XP (from WFCD).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub masterable: Option<bool>,
@@ -303,6 +314,17 @@ fn apply_mastery_exclude(
     });
 }
 
+/// Flags items currently credited as permanently mastered, reusing the
+/// Mastery tab's own durable-provenance logic so Inventory/Foundry's "Maxed"
+/// filter means the same thing there as it does on the Mastery tab.
+fn apply_mastered_flag(result: &mut [CatalogItem], state: &AppState) {
+    let mastered = crate::mastery::mastered_paths(state);
+    if mastered.is_empty() { return; }
+    for item in result.iter_mut() {
+        if mastered.contains(&item.unique_name) { item.mastered = true; }
+    }
+}
+
 fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
     // Clone data and release locks immediately — the catalog build below is O(n²)
     // and holding the locks blocks the monitor thread and other commands.
@@ -391,6 +413,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
                 ducats:        *bp_ducats,
                 mastery_req:   None,
                 max_level_cap: None,
+                fusion_limit:  None,
+                mastered:      false,
                 masterable:    None,
                 tradeable_wfm: None,
                 source_type:   None,
@@ -420,6 +444,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             ducats:        i.ducats,
             mastery_req:   i.mastery_req,
             max_level_cap: i.max_level_cap,
+            fusion_limit:  i.fusion_limit,
+            mastered:      false,
             masterable:    i.masterable,
             tradeable_wfm: None,
             source_type:   None,
@@ -443,6 +469,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             ducats:        item.ducats,
             mastery_req:   item.mastery_req,
             max_level_cap: None,
+            fusion_limit:  None,
+            mastered:      false,
             masterable:    None,
             tradeable_wfm: None,
             source_type:   None,
@@ -490,6 +518,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
                 ducats:        None,
                 mastery_req:   None,
                 max_level_cap: None,
+                fusion_limit:  None,
+                mastered:      false,
                 masterable:    None,
                 tradeable_wfm: c.tradeable_wfm,
                 source_type:   None,
@@ -513,6 +543,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             ducats:        None,
             mastery_req:   None,
             max_level_cap: None,
+            fusion_limit:  None,
+            mastered:      false,
             masterable:    None,
             tradeable_wfm: None,
             source_type:   None,
@@ -539,6 +571,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
                     ducats:        None,
                     mastery_req:   None,
                     max_level_cap: None,
+                    fusion_limit:  None,
+                    mastered:      false,
                     masterable:    None,
                     tradeable_wfm: None,
                     source_type:   None,
@@ -546,6 +580,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             }
         }
     }
+
+    apply_mastered_flag(&mut result, state);
 
     // Final safety dedup by unique_name
     let mut seen_unique: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -777,6 +813,8 @@ pub(crate) fn get_weapon_catalog(state: State<AppState>) -> Vec<CatalogItem> {
                 ducats:        i.ducats,
                 mastery_req:   i.mastery_req,
                 max_level_cap: i.max_level_cap,
+                fusion_limit:  i.fusion_limit,
+                mastered:      false,
                 masterable:    resolve_masterable(i.masterable, &i.unique_name),
                 tradeable_wfm: None,
                 source_type:   None,
@@ -805,12 +843,17 @@ pub(crate) fn get_weapon_catalog(state: State<AppState>) -> Vec<CatalogItem> {
             ducats:        None,
             mastery_req:   None,
             max_level_cap: None,
+            fusion_limit:  None,
+            mastered:      false,
             masterable:    None,
             tradeable_wfm: c.tradeable_wfm,
             source_type:   None,
         });
     }
     apply_mastery_exclude(&mut result, corrections, &state.settings_path);
+    // mastered_paths() re-locks wfcd_items — drop this guard first or it deadlocks.
+    drop(items);
+    apply_mastered_flag(&mut result, &state);
     result
 }
 
@@ -865,6 +908,8 @@ pub(crate) fn get_craftable_items(state: State<AppState>) -> Vec<CatalogItem> {
                 ducats:        i.ducats,
                 mastery_req:   i.mastery_req,
                 max_level_cap: i.max_level_cap,
+                fusion_limit:  i.fusion_limit,
+                mastered:      false,
                 masterable:    resolve_masterable(i.masterable, &i.unique_name),
                 tradeable_wfm: None,
                 source_type:   None,
@@ -892,6 +937,8 @@ pub(crate) fn get_craftable_items(state: State<AppState>) -> Vec<CatalogItem> {
             ducats:        None,
             mastery_req:   None,
             max_level_cap: None,
+            fusion_limit:  None,
+            mastered:      false,
             masterable:    None,
             tradeable_wfm: c.tradeable_wfm,
             source_type:   None,
@@ -923,6 +970,8 @@ pub(crate) fn get_craftable_items(state: State<AppState>) -> Vec<CatalogItem> {
             ducats:        i.ducats,
             mastery_req:   i.mastery_req,
             max_level_cap: i.max_level_cap,
+            fusion_limit:  i.fusion_limit,
+            mastered:      false,
             masterable:    resolve_masterable(i.masterable, &i.unique_name),
             tradeable_wfm: None,
             source_type:   Some(source.to_string()),
@@ -930,6 +979,9 @@ pub(crate) fn get_craftable_items(state: State<AppState>) -> Vec<CatalogItem> {
     }
 
     apply_mastery_exclude(&mut result, corrections, &state.settings_path);
+    // mastered_paths() re-locks wfcd_items — drop this guard first or it deadlocks.
+    drop(items);
+    apply_mastered_flag(&mut result, &state);
     result
 }
 
@@ -1284,6 +1336,8 @@ mod apply_mastery_exclude_tests {
             ducats: None,
             mastery_req: None,
             max_level_cap: None,
+            fusion_limit: None,
+            mastered: false,
             masterable: None,
             tradeable_wfm: None,
             source_type: None,

@@ -1324,6 +1324,23 @@ pub(crate) fn excluded_classes(settings_path: &Path) -> HashSet<Unobtainable> {
     excluded
 }
 
+/// Unique_names currently credited as permanently mastered — the same
+/// durable-provenance check the Mastery tab's own Collection view uses, so a
+/// sold-and-previously-maxed item still counts. Shared with catalogue.rs so
+/// Inventory/Foundry's "Maxed" filter agrees with Mastery instead of relying
+/// on a live-inventory-only rank check.
+pub(crate) fn mastered_paths(state: &AppState) -> HashSet<String> {
+    let excluded = excluded_classes(&state.settings_path);
+    let progress = state.mastery_progress.lock().unwrap_or_else(|e| e.into_inner());
+    let items = state.wfcd_items.lock().unwrap_or_else(|e| e.into_inner());
+    let overview = build_mastery_overview(&items, &state.corrections, progress.record(), &excluded);
+    overview.categories.iter()
+        .flat_map(|c| c.sources.iter())
+        .filter(|s| s.state == MasteryState::Mastered)
+        .map(|s| s.unique_name.clone())
+        .collect()
+}
+
 pub(crate) fn build_mastery_overview(
     items: &[WfcdItem],
     corrections: &HashMap<String, CorrectionEntry>,

@@ -48,7 +48,7 @@ interface InventoryToolbarProps {
 export default function InventoryToolbar({
   filters, onFiltersChange, onToggleRecent, platinumPriceStatus, availableRanks, showRankFilters, itemCount, view, onViewChange, cardColumns, onCardColumnsChange, listTextScale, onListTextScaleChange, filterPresets, onFilterPresetsChange, onOpenSettings,
 }: InventoryToolbarProps) {
-  const { search, filterOwned, filterRecent, filterPrime, filterVaulted, filterUnvaulted, filterTradeable, filterRank, sortMode } = filters;
+  const { search, filterOwned, filterRecent, filterPrime, filterVaulted, filterUnvaulted, filterTradeable, filterRank, filterMaxed, filterNonMaxed, sortMode } = filters;
   const [inputSearch, setInputSearch] = useDebouncedSearch(search, value => onFiltersChange(previous => ({ ...previous, search: value })));
   const isCardView = view === "cards" || view === "text-cards";
   const isListView = view === "list" || view === "list-compact";
@@ -76,6 +76,8 @@ export default function InventoryToolbar({
         <FilterChip active={filterVaulted} onClick={() => onFiltersChange(previous => ({ ...previous, filterVaulted: !previous.filterVaulted }))}>🔒 Vaulted</FilterChip>
         <FilterChip active={filterUnvaulted} onClick={() => onFiltersChange(previous => ({ ...previous, filterUnvaulted: !previous.filterUnvaulted }))}>🔓 Unvaulted</FilterChip>
         <FilterChip active={filterTradeable} aria-pressed={filterTradeable} onClick={() => onFiltersChange(previous => ({ ...previous, filterTradeable: !previous.filterTradeable }))}>Tradeable</FilterChip>
+        <FilterChip active={filterMaxed} onClick={() => onFiltersChange(previous => ({ ...previous, filterMaxed: !previous.filterMaxed, filterNonMaxed: false }))}>★ Maxed</FilterChip>
+        <FilterChip active={filterNonMaxed} onClick={() => onFiltersChange(previous => ({ ...previous, filterNonMaxed: !previous.filterNonMaxed, filterMaxed: false }))}>☆ Non-maxed</FilterChip>
         {showRankFilters && <>
           <FilterSeparator />
           <FilterLabel>Rank:</FilterLabel>
@@ -129,7 +131,7 @@ export default function InventoryToolbar({
           </>
         )}
         <HelpTip items={[
-          { icon: "★", label: "★  Mastered", desc: "Shown above image — item levelled to rank 30" },
+          { icon: "★", label: "★  Maxed", desc: "Filter: permanent mastery credit, or a mod/arcane owned at max rank" },
           { icon: "R5", label: "R{n}  Rank", desc: "Shown above image — current rank, not yet mastered" },
           { icon: "⚒", label: "⚒  Building", desc: "Shown on image — currently crafting in Foundry" },
           { swatch: "rgba(63,185,80,.5)", label: "Green border", desc: "Item recently gained" },

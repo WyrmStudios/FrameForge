@@ -10,13 +10,15 @@ export const INVENTORY_FILTERS_DEFAULT: InventoryFilters = {
   filterUnvaulted: false,
   filterTradeable: false,
   filterRank: null,
+  filterMaxed: false,
+  filterNonMaxed: false,
   sortMode: "qty-desc",
 };
 
 export const FOUNDRY_FILTERS_DEFAULT: FoundryFilters = {
   search: "", activeCat: "Warframes",
   filterPrime: false, filterNonPrime: false, filterVaulted: false, filterUnvaulted: false,
-  filterMastered: false, filterUnmastered: false,
+  filterMaxed: false, filterNonMaxed: false,
   filterOwned: false, filterUnowned: false, filterReady: false,
   filterLvlCap: false,
   ignoreFormaKuva: false,

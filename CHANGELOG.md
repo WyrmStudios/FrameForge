@@ -1,5 +1,29 @@
 # Changelog
 
+## v4.10.1 — 2026-12-29
+
+Maxed/Non-maxed filter, a tab-switch deadlock fix, ducat corrections, and mastery-exclude settings now actually taking effect without a restart.
+
+✨ New — Maxed / Non-maxed filter
+Foundry's old ★ Mastered / ☆ Unmastered chips only covered mastery-tracked items. Replaced with a general Maxed / Non-maxed filter (available in both the Inventory toolbar and Foundry) that also covers Mods and Arcanes by fusion rank, alongside the existing mastery-credit items.
+
+🔧 Bug Fixes — Stability
+Switching tabs could make the app stop responding entirely. Two catalogue commands held a lock on the item list while calling into another function that re-locked the same mutex, deadlocking the backend. Fixed by releasing the lock first.
+
+🔧 Bug Fixes — Inventory
+The new Maxed/Non-maxed filter was reading maxed status from the sparse per-session inventory map, which only has entries for items with some observed signal — so Non-maxed only ever showed items you already owned, hiding everything never scanned. It now reads maxed status directly from the catalogue instead, independent of what's been observed this session.
+
+🔧 Bug Fixes — Settings
+The "Exclude Founders items" / "Exclude retired event items" / "Exclude removed nodes" settings only ever hid matching items from Mastery → Collection; Foundry, Market Helper, Relics, and Weapons kept showing them regardless. All catalogue-producing commands now apply the same filter. Separately, toggling a setting correctly saved, but Foundry, Market Helper, and the Inventory tab kept showing the catalogue from before the toggle — only the Mastery tab refreshed. All catalogue consumers now refetch when settings change, so toggles take effect immediately.
+
+🔧 Bug Fixes — Ducats
+Corrected ducat values for Bronco Prime Barrel (45 → 25), Caliban Prime Neuroptics, and Vadarya Prime Blueprint.
+
+🔧 Bug Fixes — Vendor Routes
+Added 7 vendor-route corrections for Hex-syndicate items, ported from Lyrex's fork.
+
+---
+
 ## v4.10.0 — 2026-12-17
 
 Promotes the v4.9.1 and v4.9.2 beta-channel fixes to the stable channel: updater reliability, Companion API session scan, settings-load reliability, and trade listing fixes.
