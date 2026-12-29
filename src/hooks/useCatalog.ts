@@ -44,13 +44,15 @@ function fetchOnce(): Promise<void> {
 
 // The explicit startup/manual refresh emits after rebuilding the Rust catalogue.
 // Without this, an early consumer can stay on the tiny hardcoded fallback for the session.
+// settings-updated also refetches: masteryExclude is applied server-side on every
+// catalogue read, so a toggle (e.g. un-hiding Founders items) needs a refetch to show.
 function ensureListener() {
   if (listenerStarted) return;
   listenerStarted = true;
-  listen(TAURI_EVENTS.CATALOGUE_UPDATED, () => {
-    inFlight = null;
-    fetchOnce();
-  }).catch(() => {
+  Promise.all([
+    listen(TAURI_EVENTS.CATALOGUE_UPDATED, () => { inFlight = null; fetchOnce(); }),
+    listen(TAURI_EVENTS.SETTINGS_UPDATED, () => { inFlight = null; fetchOnce(); }),
+  ]).catch(() => {
     listenerStarted = false;
   });
 }

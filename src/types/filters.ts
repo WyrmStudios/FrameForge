@@ -10,13 +10,15 @@ export interface InventoryFilters {
   filterUnvaulted: boolean;
   filterTradeable: boolean;
   filterRank: number | "unranked" | null;
+  filterMaxed: boolean;
+  filterNonMaxed: boolean;
   sortMode: InventorySortMode;
 }
 
 export interface FoundryFilters {
   search: string; activeCat: string;
   filterPrime: boolean; filterNonPrime: boolean; filterVaulted: boolean; filterUnvaulted: boolean;
-  filterMastered: boolean; filterUnmastered: boolean;
+  filterMaxed: boolean; filterNonMaxed: boolean;
   filterOwned: boolean; filterUnowned: boolean; filterReady: boolean;
   filterLvlCap: boolean;
   ignoreFormaKuva: boolean;

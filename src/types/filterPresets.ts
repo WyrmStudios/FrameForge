@@ -42,6 +42,8 @@ function parseInventoryFilters(value: unknown): InventoryFilters | null {
     typeof value.filterPrime !== "boolean" || typeof value.filterVaulted !== "boolean" ||
     typeof value.filterUnvaulted !== "boolean" ||
     !(typeof value.filterRank === "number" || value.filterRank === "unranked" || value.filterRank === null) ||
+    (value.filterMaxed !== undefined && typeof value.filterMaxed !== "boolean") ||
+    (value.filterNonMaxed !== undefined && typeof value.filterNonMaxed !== "boolean") ||
     !["qty-desc", "qty-asc", "name-asc", "name-desc", "plat-desc", "plat-asc", "ducat-desc", "ducat-asc", "ducat-ratio-desc", "ducat-ratio-asc", "recent"].includes(value.sortMode as string)) return null;
   const storedSort = value.sortMode as string;
   const sortMode: InventoryFilters["sortMode"] = value.filterPlat === true
@@ -54,20 +56,26 @@ function parseInventoryFilters(value: unknown): InventoryFilters | null {
     filterPrime: value.filterPrime, filterVaulted: value.filterVaulted, filterUnvaulted: value.filterUnvaulted,
     filterTradeable: value.filterTradeable === true,
     filterRank: value.filterRank, sortMode,
+    filterMaxed: value.filterMaxed === true, filterNonMaxed: value.filterNonMaxed === true,
   };
 }
 
 function parseFoundryFilters(value: unknown): FoundryPresetFilters | null {
-  if (!isRecord(value) || typeof value.search !== "string" || typeof value.filterPrime !== "boolean" ||
+  // filterMastered/filterUnmastered are the pre-rename field names — accept presets
+  // saved before the Maxed/Non-maxed rename so they don't silently get dropped.
+  if (!isRecord(value)) return null;
+  const filterMaxed = value.filterMaxed ?? value.filterMastered;
+  const filterNonMaxed = value.filterNonMaxed ?? value.filterUnmastered;
+  if (typeof value.search !== "string" || typeof value.filterPrime !== "boolean" ||
     typeof value.filterNonPrime !== "boolean" || typeof value.filterVaulted !== "boolean" ||
-    typeof value.filterUnvaulted !== "boolean" || typeof value.filterMastered !== "boolean" ||
-    typeof value.filterUnmastered !== "boolean" || typeof value.filterOwned !== "boolean" ||
+    typeof value.filterUnvaulted !== "boolean" || typeof filterMaxed !== "boolean" ||
+    typeof filterNonMaxed !== "boolean" || typeof value.filterOwned !== "boolean" ||
     typeof value.filterUnowned !== "boolean" || typeof value.filterReady !== "boolean" ||
     typeof value.filterLvlCap !== "boolean" || typeof value.ignoreFormaKuva !== "boolean") return null;
   return {
     search: value.search, filterPrime: value.filterPrime, filterNonPrime: value.filterNonPrime,
     filterVaulted: value.filterVaulted, filterUnvaulted: value.filterUnvaulted,
-    filterMastered: value.filterMastered, filterUnmastered: value.filterUnmastered,
+    filterMaxed, filterNonMaxed,
     filterOwned: value.filterOwned, filterUnowned: value.filterUnowned, filterReady: value.filterReady,
     filterLvlCap: value.filterLvlCap, ignoreFormaKuva: value.ignoreFormaKuva,
   };

@@ -235,7 +235,7 @@ export default function App() {
   const [foundryFilters, setFoundryFilters] = useState<FoundryFilters>(FOUNDRY_FILTERS_DEFAULT);
   const [marketFilters, setMarketFilters] = useState<MarketFilters>(MARKET_FILTERS_DEFAULT);
   const [relicFilters, setRelicFilters] = useState<RelicFilters>(RELIC_FILTERS_DEFAULT);
-  const { category, search, filterOwned, filterRecent, filterPrime, filterVaulted, filterUnvaulted, filterTradeable, filterRank, sortMode } = inventoryFilters;
+  const { category, search, filterOwned, filterRecent, filterPrime, filterVaulted, filterUnvaulted, filterTradeable, filterRank, filterMaxed, filterNonMaxed, sortMode } = inventoryFilters;
   const { bulkPrices, loaded: bulkPricesLoaded, error: bulkPricesError, refresh: refreshBulkPrices } = useBulkPrices();
   const platinumPriceStatus = bulkPricesError || (bulkPricesLoaded && bulkPrices.size === 0)
     ? "unavailable" as const
@@ -480,6 +480,27 @@ export default function App() {
 
   // ── Derived data ───────────────────────────────────────────────────────────
 
+  const modCopiesMap = useMemo(() => {
+    const map: Record<string, ModCopy[]> = {};
+    for (const c of apiModCopies) {
+      if (!map[c.uniqueName]) map[c.uniqueName] = [];
+      map[c.uniqueName].push(c);
+    }
+    // Fill in rank breakdown from scanner for mods not covered by API data.
+    for (const [path, mc] of Object.entries(scannerMods)) {
+      if (!map[path]) {
+        map[path] = Object.entries(mc.by_rank)
+          .map(([rankStr, count]) => ({ uniqueName: path, rank: parseInt(rankStr), count }))
+          .sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1));
+      }
+    }
+    // Sort each entry: highest rank first, then rank-0, then raw (null)
+    for (const copies of Object.values(map)) {
+      copies.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1));
+    }
+    return map;
+  }, [apiModCopies, scannerMods]);
+
   // Central inventory: keyed by display name AND unique_name path (alias).
   // Both inventory["Ash Prime"] and inventory["/Lotus/Powersuits/Ninja/AshPrime"] resolve to the same entry.
   const inventory = useMemo(() => {
@@ -531,27 +552,6 @@ export default function App() {
     }
     return inv;
   }, [catalog, quantities, apiQuantities, masteryData, archonShards, formaData, subsummedWarframes, companionApiEnabled, scannerMods]);
-
-  const modCopiesMap = useMemo(() => {
-    const map: Record<string, ModCopy[]> = {};
-    for (const c of apiModCopies) {
-      if (!map[c.uniqueName]) map[c.uniqueName] = [];
-      map[c.uniqueName].push(c);
-    }
-    // Fill in rank breakdown from scanner for mods not covered by API data.
-    for (const [path, mc] of Object.entries(scannerMods)) {
-      if (!map[path]) {
-        map[path] = Object.entries(mc.by_rank)
-          .map(([rankStr, count]) => ({ uniqueName: path, rank: parseInt(rankStr), count }))
-          .sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1));
-      }
-    }
-    // Sort each entry: highest rank first, then rank-0, then raw (null)
-    for (const copies of Object.values(map)) {
-      copies.sort((a, b) => (b.rank ?? -1) - (a.rank ?? -1));
-    }
-    return map;
-  }, [apiModCopies, scannerMods]);
 
   const inventorySynced = Object.keys(quantities).length > 0;
 
@@ -623,6 +623,15 @@ export default function App() {
         plat != null || (i.ducats != null && i.ducats > 0) || i.category === "Mods" || i.category === "Arcanes"
       );
       if (filterTradeable && !isTradeable) continue;
+      if (filterMaxed || filterNonMaxed) {
+        // Catalog-level, not inventory-level: an item can be maxed-or-not whether
+        // or not it's currently owned, so this must not depend on inventory presence.
+        const maxable = i.masterable === true || i.fusion_limit != null;
+        if (!maxable) continue;
+        const maxed = (i.masterable === true && i.mastered === true)
+          || (i.fusion_limit != null && (modCopiesMap[i.unique_name] ?? []).some(c => c.rank === i.fusion_limit && c.count > 0));
+        if (filterMaxed ? !maxed : maxed) continue;
+      }
       if (isDucatRatioSort) {
         if (platinumPriceStatus === "ready" && (!(plat != null && plat > 0) || !(i.ducats != null && i.ducats > 0))) continue;
       } else {

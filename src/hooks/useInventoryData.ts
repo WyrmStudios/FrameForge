@@ -466,9 +466,12 @@ export function useInventoryData(companionApiEnabled: boolean): UseInventoryData
     invoke("prewarm_image_cache").catch(() => {});
   }, []);
 
-  // Reload catalogue state after the startup or manual refresh rebuilds it.
+  // Reload catalogue state after the startup or manual refresh rebuilds it, and
+  // after any settings change — masteryExclude (Founders/retired-event/removed-node)
+  // is applied server-side on every catalogue read, so toggling it needs a refetch
+  // to actually show/hide items instead of leaving the stale pre-toggle list in place.
   useEffect(() => {
-    const unlisten = listen<number>(TAURI_EVENTS.CATALOGUE_UPDATED, async () => {
+    const reload = async () => {
       try {
         const items = await invoke<CatalogItem[]>(TAURI_COMMANDS.GET_ALL_ITEMS);
         setCatalog(items);
@@ -481,8 +484,12 @@ export function useInventoryData(companionApiEnabled: boolean): UseInventoryData
       } catch {
         /* keep the current catalogue; the manual refresh button still works */
       }
-    });
-    return () => { unlisten.then(fn => fn()); };
+    };
+    const unlisten = Promise.all([
+      listen<number>(TAURI_EVENTS.CATALOGUE_UPDATED, reload),
+      listen(TAURI_EVENTS.SETTINGS_UPDATED, reload),
+    ]);
+    return () => { unlisten.then(fns => fns.forEach(f => f())); };
   }, []);
 
   // ── Inventory update events ─────────────────────────────────────────────────

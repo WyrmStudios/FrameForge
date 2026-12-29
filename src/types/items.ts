@@ -7,6 +7,10 @@ export interface CatalogItem {
   ducats?: number | null;
   mastery_req?: number | null;
   max_level_cap?: number | null;
+  /** Max fusion rank for a Mod/Arcane. Absent for everything else. */
+  fusion_limit?: number | null;
+  /** True when currently credited as permanently mastered (survives selling the item). */
+  mastered?: boolean;
   masterable?: boolean | null;
   tradeable_wfm?: boolean | null;
   source_type?: string;

@@ -24,6 +24,17 @@ pub struct CatalogItem {
     pub ducats: Option<u32>,
     pub mastery_req: Option<u32>,
     pub max_level_cap: Option<u32>,
+    /// Max fusion rank for a Mod/Arcane (WFCD's `fusionLimit`). `None` for
+    /// everything else — mods/arcanes have no mastery-rank concept, so this
+    /// is the only way to tell a maxed copy from an unranked one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fusion_limit: Option<u32>,
+    /// True when this unique_name is currently credited as permanently
+    /// mastered (Mastery tab's own durable-provenance logic) — i.e. still
+    /// true even if the item was later sold. False for everything without
+    /// a mastery-rank concept (mods/arcanes/resources/etc).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub mastered: bool,
     /// Whether levelling this item grants mastery XP (from WFCD).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub masterable: Option<bool>,
@@ -285,6 +296,35 @@ fn resolve_masterable(wfcd: Option<bool>, path: &str) -> Option<bool> {
     wfcd
 }
 
+/// Drop items whose corrections-table `unobtainable` class is currently excluded
+/// via the `masteryExclude` settings toggles. Shared by every catalogue-producing
+/// command so Foundry / Market Helper / Relics / Weapons agree with the Mastery
+/// tab on what "excluded" means, instead of it only affecting Mastery's own view.
+fn apply_mastery_exclude(
+    result: &mut Vec<CatalogItem>,
+    corrections: &HashMap<String, crate::app_state::CorrectionEntry>,
+    settings_path: &std::path::Path,
+) {
+    let excluded = crate::mastery::excluded_classes(settings_path);
+    if excluded.is_empty() { return; }
+    result.retain(|i| {
+        corrections.get(&i.unique_name)
+            .and_then(|c| c.unobtainable)
+            .is_none_or(|class| !excluded.contains(&class))
+    });
+}
+
+/// Flags items currently credited as permanently mastered, reusing the
+/// Mastery tab's own durable-provenance logic so Inventory/Foundry's "Maxed"
+/// filter means the same thing there as it does on the Mastery tab.
+fn apply_mastered_flag(result: &mut [CatalogItem], state: &AppState) {
+    let mastered = crate::mastery::mastered_paths(state);
+    if mastered.is_empty() { return; }
+    for item in result.iter_mut() {
+        if mastered.contains(&item.unique_name) { item.mastered = true; }
+    }
+}
+
 fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
     // Clone data and release locks immediately — the catalog build below is O(n²)
     // and holding the locks blocks the monitor thread and other commands.
@@ -373,6 +413,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
                 ducats:        *bp_ducats,
                 mastery_req:   None,
                 max_level_cap: None,
+                fusion_limit:  None,
+                mastered:      false,
                 masterable:    None,
                 tradeable_wfm: None,
                 source_type:   None,
@@ -402,6 +444,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             ducats:        i.ducats,
             mastery_req:   i.mastery_req,
             max_level_cap: i.max_level_cap,
+            fusion_limit:  i.fusion_limit,
+            mastered:      false,
             masterable:    i.masterable,
             tradeable_wfm: None,
             source_type:   None,
@@ -425,6 +469,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             ducats:        item.ducats,
             mastery_req:   item.mastery_req,
             max_level_cap: None,
+            fusion_limit:  None,
+            mastered:      false,
             masterable:    None,
             tradeable_wfm: None,
             source_type:   None,
@@ -437,6 +483,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             .map(|c| c.category.as_deref() != Some("Ignored"))
             .unwrap_or(true)
     });
+
+    apply_mastery_exclude(&mut result, corrections, &state.settings_path);
 
     // ── Corrections: override name/category/tradeable_wfm ─────────────────────
     for item in result.iter_mut() {
@@ -470,6 +518,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
                 ducats:        None,
                 mastery_req:   None,
                 max_level_cap: None,
+                fusion_limit:  None,
+                mastered:      false,
                 masterable:    None,
                 tradeable_wfm: c.tradeable_wfm,
                 source_type:   None,
@@ -493,6 +543,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             ducats:        None,
             mastery_req:   None,
             max_level_cap: None,
+            fusion_limit:  None,
+            mastered:      false,
             masterable:    None,
             tradeable_wfm: None,
             source_type:   None,
@@ -519,6 +571,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
                     ducats:        None,
                     mastery_req:   None,
                     max_level_cap: None,
+                    fusion_limit:  None,
+                    mastered:      false,
                     masterable:    None,
                     tradeable_wfm: None,
                     source_type:   None,
@@ -526,6 +580,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             }
         }
     }
+
+    apply_mastered_flag(&mut result, state);
 
     // Final safety dedup by unique_name
     let mut seen_unique: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -757,6 +813,8 @@ pub(crate) fn get_weapon_catalog(state: State<AppState>) -> Vec<CatalogItem> {
                 ducats:        i.ducats,
                 mastery_req:   i.mastery_req,
                 max_level_cap: i.max_level_cap,
+                fusion_limit:  i.fusion_limit,
+                mastered:      false,
                 masterable:    resolve_masterable(i.masterable, &i.unique_name),
                 tradeable_wfm: None,
                 source_type:   None,
@@ -785,11 +843,17 @@ pub(crate) fn get_weapon_catalog(state: State<AppState>) -> Vec<CatalogItem> {
             ducats:        None,
             mastery_req:   None,
             max_level_cap: None,
+            fusion_limit:  None,
+            mastered:      false,
             masterable:    None,
             tradeable_wfm: c.tradeable_wfm,
             source_type:   None,
         });
     }
+    apply_mastery_exclude(&mut result, corrections, &state.settings_path);
+    // mastered_paths() re-locks wfcd_items — drop this guard first or it deadlocks.
+    drop(items);
+    apply_mastered_flag(&mut result, &state);
     result
 }
 
@@ -844,6 +908,8 @@ pub(crate) fn get_craftable_items(state: State<AppState>) -> Vec<CatalogItem> {
                 ducats:        i.ducats,
                 mastery_req:   i.mastery_req,
                 max_level_cap: i.max_level_cap,
+                fusion_limit:  i.fusion_limit,
+                mastered:      false,
                 masterable:    resolve_masterable(i.masterable, &i.unique_name),
                 tradeable_wfm: None,
                 source_type:   None,
@@ -871,6 +937,8 @@ pub(crate) fn get_craftable_items(state: State<AppState>) -> Vec<CatalogItem> {
             ducats:        None,
             mastery_req:   None,
             max_level_cap: None,
+            fusion_limit:  None,
+            mastered:      false,
             masterable:    None,
             tradeable_wfm: c.tradeable_wfm,
             source_type:   None,
@@ -902,12 +970,18 @@ pub(crate) fn get_craftable_items(state: State<AppState>) -> Vec<CatalogItem> {
             ducats:        i.ducats,
             mastery_req:   i.mastery_req,
             max_level_cap: i.max_level_cap,
+            fusion_limit:  i.fusion_limit,
+            mastered:      false,
             masterable:    resolve_masterable(i.masterable, &i.unique_name),
             tradeable_wfm: None,
             source_type:   Some(source.to_string()),
         });
     }
 
+    apply_mastery_exclude(&mut result, corrections, &state.settings_path);
+    // mastered_paths() re-locks wfcd_items — drop this guard first or it deadlocks.
+    drop(items);
+    apply_mastered_flag(&mut result, &state);
     result
 }
 
@@ -1243,6 +1317,57 @@ mod load_items_cache_tests {
         let items = load_items_cache(&path).expect("current-schema cache should load");
         let relic = items.iter().find(|i| i.name == "Axi A1 Intact").expect("relic should be present");
         assert_eq!(relic.vaulted, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod apply_mastery_exclude_tests {
+    use super::*;
+    use crate::app_state::CorrectionEntry;
+    use crate::mastery_rules::Unobtainable;
+
+    fn item(unique_name: &str) -> CatalogItem {
+        CatalogItem {
+            unique_name: unique_name.into(),
+            name: unique_name.into(),
+            category: "Warframes".into(),
+            image_name: None,
+            vaulted: None,
+            ducats: None,
+            mastery_req: None,
+            max_level_cap: None,
+            fusion_limit: None,
+            mastered: false,
+            masterable: None,
+            tradeable_wfm: None,
+            source_type: None,
+        }
+    }
+
+    /// Guards against the bug Lyrex found: the `masteryExclude` toggles only ever
+    /// hid Founders items from the Mastery tab's own Collection view, while Foundry
+    /// (and every other tab fed by `get_all_items`/`get_craftable_items`/
+    /// `get_weapon_catalog`) kept showing them regardless of the setting.
+    #[test]
+    fn excluding_founders_removes_them_from_every_catalogue_consumer() {
+        let (_dir, settings_path) = crate::cache::test_scratch("catalogue-mastery-exclude");
+        std::fs::write(&settings_path, r#"{"masteryExclude":{"founders":true}}"#).unwrap();
+
+        let mut corrections = HashMap::new();
+        corrections.insert(
+            "/Lotus/Powersuits/Excalibur/ExcaliburPrime".to_string(),
+            CorrectionEntry { path: "/Lotus/Powersuits/Excalibur/ExcaliburPrime".into(), unobtainable: Some(Unobtainable::Founders), ..Default::default() },
+        );
+
+        let mut items = vec![item("/Lotus/Powersuits/Excalibur/ExcaliburPrime"), item("/Lotus/Powersuits/Excalibur/Excalibur")];
+        apply_mastery_exclude(&mut items, &corrections, &settings_path);
+        assert_eq!(items.iter().map(|i| i.unique_name.as_str()).collect::<Vec<_>>(), ["/Lotus/Powersuits/Excalibur/Excalibur"]);
+
+        // Lifting the toggle (explicit `false`) restores it everywhere.
+        std::fs::write(&settings_path, r#"{"masteryExclude":{"founders":false}}"#).unwrap();
+        let mut items = vec![item("/Lotus/Powersuits/Excalibur/ExcaliburPrime"), item("/Lotus/Powersuits/Excalibur/Excalibur")];
+        apply_mastery_exclude(&mut items, &corrections, &settings_path);
+        assert_eq!(items.len(), 2);
     }
 }
 

@@ -723,7 +723,7 @@ export default function Foundry({ inventory, refreshKey, crafting, subsummedWarf
     return () => clearTimeout(id);
   }, [inputSearch]); // eslint-disable-line
 
-  const { search, activeCat, filterPrime, filterNonPrime, filterVaulted, filterUnvaulted, filterMastered, filterUnmastered, filterOwned, filterUnowned, filterReady, filterLvlCap, ignoreFormaKuva } = filters;
+  const { search, activeCat, filterPrime, filterNonPrime, filterVaulted, filterUnvaulted, filterMaxed, filterNonMaxed, filterOwned, filterUnowned, filterReady, filterLvlCap, ignoreFormaKuva } = filters;
   const set = <K extends keyof FoundryFilters>(k: K, v: FoundryFilters[K]) => onFiltersChange({ ...filters, [k]: v });
 
   useEffect(() => {
@@ -751,11 +751,12 @@ export default function Foundry({ inventory, refreshKey, crafting, subsummedWarf
       .filter(i => !filterVaulted   || i.vaulted === true)
       .filter(i => !filterUnvaulted || i.vaulted === false)
       .filter(i => {
-        if (!filterMastered && !filterUnmastered) return true;
-        if (!i.masterable) return false; // WFCD says not masterable → exclude from both filters
-        const rank = inventory[i.unique_name]?.mastery_rank ?? 0;
-        const cap = effectiveMaxCap(i) ?? 30;
-        return filterMastered ? rank >= cap : rank < cap;
+        if (!filterMaxed && !filterNonMaxed) return true;
+        // Catalog-level mastery credit, not inventory-level — an item can be
+        // maxed (or not) whether or not it's currently owned. Mods/Arcanes never
+        // appear in the craftable catalog (no recipe), so fusion rank doesn't apply here.
+        if (i.masterable !== true) return false; // no maxed concept at all → exclude from both filters
+        return filterMaxed ? i.mastered === true : i.mastered !== true;
       })
       .filter(i => {
         if (!filterOwned && !filterUnowned) return true;
@@ -772,10 +773,10 @@ export default function Foundry({ inventory, refreshKey, crafting, subsummedWarf
       })
       .filter(i => !filterLvlCap || (i.max_level_cap != null && i.max_level_cap > 30));
   }, [craftable, activeCat, search, filterPrime, filterNonPrime, filterVaulted, filterUnvaulted,
-      filterMastered, filterUnmastered, filterOwned, filterUnowned, filterReady, filterLvlCap, ignoreFormaKuva,
+      filterMaxed, filterNonMaxed, filterOwned, filterUnowned, filterReady, filterLvlCap, ignoreFormaKuva,
       // Only pull in inventory/recipes when a filter that actually reads them is active.
       // Without this guard, every 10-second scanner update re-renders all 100+ cards.
-      (filterMastered || filterUnmastered || filterOwned || filterUnowned || filterReady) ? inventory : null,
+      (filterOwned || filterUnowned || filterReady) ? inventory : null,
       filterReady ? recipes : null,
   ]);
 
@@ -784,7 +785,7 @@ export default function Foundry({ inventory, refreshKey, crafting, subsummedWarf
   // Without this guard, every 10-second scan resets the page mid-browse.
   useEffect(() => { setPage(0); }, [ // eslint-disable-line
     activeCat, search, filterPrime, filterNonPrime, filterVaulted, filterUnvaulted,
-    filterMastered, filterUnmastered, filterOwned, filterUnowned, filterReady, filterLvlCap, ignoreFormaKuva,
+    filterMaxed, filterNonMaxed, filterOwned, filterUnowned, filterReady, filterLvlCap, ignoreFormaKuva,
     craftable, pageSize,
   ]);
   const PAGE_SIZE = pageSize;
@@ -892,8 +893,8 @@ export default function Foundry({ inventory, refreshKey, crafting, subsummedWarf
           <FilterChip active={ignoreFormaKuva} onClick={() => set("ignoreFormaKuva", !ignoreFormaKuva)} title="Treat Forma and Kuva as always owned when filtering">Ignore Forma/Kuva</FilterChip>
           <FilterChip active={filterReady} onClick={() => set("filterReady", !filterReady)}>⚡ Ready</FilterChip>
           <FilterSeparator />
-          <FilterChip active={filterMastered} onClick={() => onFiltersChange({ ...filters, filterMastered: !filterMastered, filterUnmastered: false })}>★ Mastered</FilterChip>
-          <FilterChip active={filterUnmastered} onClick={() => onFiltersChange({ ...filters, filterUnmastered: !filterUnmastered, filterMastered: false })}>☆ Unmastered</FilterChip>
+          <FilterChip active={filterMaxed} onClick={() => onFiltersChange({ ...filters, filterMaxed: !filterMaxed, filterNonMaxed: false })}>★ Maxed</FilterChip>
+          <FilterChip active={filterNonMaxed} onClick={() => onFiltersChange({ ...filters, filterNonMaxed: !filterNonMaxed, filterMaxed: false })}>☆ Non-maxed</FilterChip>
           <FilterSeparator />
           <FilterChip active={filterLvlCap} onClick={() => onFiltersChange({ ...filters, filterLvlCap: !filterLvlCap, ...(!filterLvlCap ? { activeCat: "All" } : {}) })}>Lvl &gt; 30</FilterChip>
           <FilterSeparator />
@@ -905,7 +906,7 @@ export default function Foundry({ inventory, refreshKey, crafting, subsummedWarf
             { swatch: "rgba(56,139,253,.5)", icon: "⚡",  label: "Ready to craft", desc: "Blue border + ⚡ — all parts collected" },
             { swatch: "rgba(240,192,64,.4)", icon: "BP",  label: "Blueprint",      desc: "Gold comp row — blueprint in inventory" },
             { swatch: "rgba(63,185,80,.4)",  icon: "✓",   label: "Part owned",     desc: "Green comp row — component in inventory" },
-            { icon: "★",  label: "★ Mastered", desc: "Item levelled to rank 30" },
+            { icon: "★",  label: "★ Maxed", desc: "Permanent mastery credit, or a mod/arcane owned at max rank" },
             { icon: "⚒",  label: "⚒ Building", desc: "Currently crafting in the Foundry" },
             { icon: "MR", label: "MR{n}",       desc: "Required Mastery Rank to use" },
           ]} />
