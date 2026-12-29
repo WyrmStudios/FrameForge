@@ -285,6 +285,24 @@ fn resolve_masterable(wfcd: Option<bool>, path: &str) -> Option<bool> {
     wfcd
 }
 
+/// Drop items whose corrections-table `unobtainable` class is currently excluded
+/// via the `masteryExclude` settings toggles. Shared by every catalogue-producing
+/// command so Foundry / Market Helper / Relics / Weapons agree with the Mastery
+/// tab on what "excluded" means, instead of it only affecting Mastery's own view.
+fn apply_mastery_exclude(
+    result: &mut Vec<CatalogItem>,
+    corrections: &HashMap<String, crate::app_state::CorrectionEntry>,
+    settings_path: &std::path::Path,
+) {
+    let excluded = crate::mastery::excluded_classes(settings_path);
+    if excluded.is_empty() { return; }
+    result.retain(|i| {
+        corrections.get(&i.unique_name)
+            .and_then(|c| c.unobtainable)
+            .is_none_or(|class| !excluded.contains(&class))
+    });
+}
+
 fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
     // Clone data and release locks immediately — the catalog build below is O(n²)
     // and holding the locks blocks the monitor thread and other commands.
@@ -437,6 +455,8 @@ fn get_all_items_inner(state: &AppState) -> Vec<CatalogItem> {
             .map(|c| c.category.as_deref() != Some("Ignored"))
             .unwrap_or(true)
     });
+
+    apply_mastery_exclude(&mut result, corrections, &state.settings_path);
 
     // ── Corrections: override name/category/tradeable_wfm ─────────────────────
     for item in result.iter_mut() {
@@ -790,6 +810,7 @@ pub(crate) fn get_weapon_catalog(state: State<AppState>) -> Vec<CatalogItem> {
             source_type:   None,
         });
     }
+    apply_mastery_exclude(&mut result, corrections, &state.settings_path);
     result
 }
 
@@ -908,6 +929,7 @@ pub(crate) fn get_craftable_items(state: State<AppState>) -> Vec<CatalogItem> {
         });
     }
 
+    apply_mastery_exclude(&mut result, corrections, &state.settings_path);
     result
 }
 
@@ -1243,6 +1265,55 @@ mod load_items_cache_tests {
         let items = load_items_cache(&path).expect("current-schema cache should load");
         let relic = items.iter().find(|i| i.name == "Axi A1 Intact").expect("relic should be present");
         assert_eq!(relic.vaulted, Some(true));
+    }
+}
+
+#[cfg(test)]
+mod apply_mastery_exclude_tests {
+    use super::*;
+    use crate::app_state::CorrectionEntry;
+    use crate::mastery_rules::Unobtainable;
+
+    fn item(unique_name: &str) -> CatalogItem {
+        CatalogItem {
+            unique_name: unique_name.into(),
+            name: unique_name.into(),
+            category: "Warframes".into(),
+            image_name: None,
+            vaulted: None,
+            ducats: None,
+            mastery_req: None,
+            max_level_cap: None,
+            masterable: None,
+            tradeable_wfm: None,
+            source_type: None,
+        }
+    }
+
+    /// Guards against the bug Lyrex found: the `masteryExclude` toggles only ever
+    /// hid Founders items from the Mastery tab's own Collection view, while Foundry
+    /// (and every other tab fed by `get_all_items`/`get_craftable_items`/
+    /// `get_weapon_catalog`) kept showing them regardless of the setting.
+    #[test]
+    fn excluding_founders_removes_them_from_every_catalogue_consumer() {
+        let (_dir, settings_path) = crate::cache::test_scratch("catalogue-mastery-exclude");
+        std::fs::write(&settings_path, r#"{"masteryExclude":{"founders":true}}"#).unwrap();
+
+        let mut corrections = HashMap::new();
+        corrections.insert(
+            "/Lotus/Powersuits/Excalibur/ExcaliburPrime".to_string(),
+            CorrectionEntry { path: "/Lotus/Powersuits/Excalibur/ExcaliburPrime".into(), unobtainable: Some(Unobtainable::Founders), ..Default::default() },
+        );
+
+        let mut items = vec![item("/Lotus/Powersuits/Excalibur/ExcaliburPrime"), item("/Lotus/Powersuits/Excalibur/Excalibur")];
+        apply_mastery_exclude(&mut items, &corrections, &settings_path);
+        assert_eq!(items.iter().map(|i| i.unique_name.as_str()).collect::<Vec<_>>(), ["/Lotus/Powersuits/Excalibur/Excalibur"]);
+
+        // Lifting the toggle (explicit `false`) restores it everywhere.
+        std::fs::write(&settings_path, r#"{"masteryExclude":{"founders":false}}"#).unwrap();
+        let mut items = vec![item("/Lotus/Powersuits/Excalibur/ExcaliburPrime"), item("/Lotus/Powersuits/Excalibur/Excalibur")];
+        apply_mastery_exclude(&mut items, &corrections, &settings_path);
+        assert_eq!(items.len(), 2);
     }
 }
 
